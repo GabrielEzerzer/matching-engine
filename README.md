@@ -116,7 +116,7 @@ cargo test --all-targets
 cargo test --all-targets --features internals
 ```
 
-CI runs the comment-ban lint (`python3 setup/lint/ratchet`, see `setup/lint/README.md`, with the layer rules in `setup/lint/rules/matching-engine-layers.yml`), the lint pack's tests (`python3 -m unittest discover -s setup/lint/tests`), `python3 scripts/test_compare_summary.py` and `python3 scripts/kaggle_bench.py --self-test`, then `cargo fmt --check`, then `cargo clippy --all-targets -- -D warnings` and `cargo test --all-targets` both without and with `--features internals`, on every push to a branch other than `main`. CI never sees the ITCH file. The golden check, the differential slice and the benchmark are local runs under Linux.
+CI runs the comment-ban lint (`python3 setup/lint/ratchet`, see `setup/lint/README.md`, with the layer rules in `setup/lint/rules/matching-engine-layers.yml`), the layer rules' tests (`python3 -m unittest discover -s setup/lint/tests -p test_layers.py`), `python3 scripts/test_compare_summary.py` and `python3 scripts/kaggle_bench.py --self-test`, then `cargo fmt --check`, then `cargo clippy --all-targets -- -D warnings` and `cargo test --all-targets` both without and with `--features internals`, on every push to a branch other than `main`. CI never sees the ITCH file. The golden check, the differential slice and the benchmark are local runs under Linux.
 
 ## The ITCH data
 
