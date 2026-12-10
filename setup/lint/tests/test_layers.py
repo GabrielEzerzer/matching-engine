@@ -1,14 +1,24 @@
 # Tests for the matching-engine layer rules: each rule fires on a sample that breaks the layering and stays quiet
 # on one that follows it.
+import importlib.util
+import shutil
 import unittest
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
 
-from test_rules import scan_matches, setUpModule
+RATCHET = Path(__file__).resolve().parent.parent / "ratchet"
+loader = SourceFileLoader("ratchet", str(RATCHET))
+ratchet = importlib.util.module_from_spec(importlib.util.spec_from_loader("ratchet", loader))
+loader.exec_module(ratchet)
+AST_GREP = shutil.which("ast-grep")
 
 
 def fired(files):
-    return {(m["file"].replace("\\", "/").removeprefix("./"), m["ruleId"]) for m in scan_matches(files)}
+    found = ratchet.rule_findings(AST_GREP, {name: (text, set(range(1, text.count("\n") + 2))) for name, text in files.items()})
+    return {(path, finding.split(":", 1)[0]) for path, _, finding in found}
 
 
+@unittest.skipUnless(AST_GREP, "ast-grep is not on PATH")
 class Layers(unittest.TestCase):
     def check(self, rule, bad, good):
         for name, text in bad:
