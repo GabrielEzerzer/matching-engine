@@ -5,10 +5,9 @@ use std::process::Command;
 const TOP_LEVEL_FOLDERS: [&str; 7] = [
     ".github", "examples", "harness", "scripts", "setup", "src", "tests",
 ];
-const TOP_LEVEL_FILES: [&str; 11] = [
+const TOP_LEVEL_FILES: [&str; 10] = [
     ".gitattributes",
     ".gitignore",
-    ".lint-baseline.json",
     "BENCHMARKING.md",
     "Cargo.lock",
     "Cargo.toml",
