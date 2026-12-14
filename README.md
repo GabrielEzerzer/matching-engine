@@ -32,7 +32,7 @@ cargo test --all-targets
 export ITCH_DIR="$HOME/.local/share/itch"
 scripts/fetch-itch.sh                       # the ITCH sample, 3.5 GB compressed
 cargo build --release --example replay
-target/release/examples/replay --check harness/golden/12302019.txt "$ITCH_DIR"/12302019.NASDAQ_ITCH50
+"${CARGO_TARGET_DIR:-target}"/release/examples/replay --check harness/golden/12302019.txt "$ITCH_DIR"/12302019.NASDAQ_ITCH50
 scripts/bench.sh > bench.jsonl
 ```
 
