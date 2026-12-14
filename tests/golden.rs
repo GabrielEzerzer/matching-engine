@@ -1,4 +1,4 @@
-//! Pins the golden replay hash encoding with digests computed independently from the byte layout in README.md.
+//! Pins the golden replay hash encoding with digests computed independently from the byte layout in docs/replay.md.
 
 #[path = "../harness/golden.rs"]
 mod golden;

@@ -1,5 +1,5 @@
 //! Latency and throughput benchmark: the full ITCH day through one book per instrument, one JSON line out.
-//! Run it through scripts/bench.sh or scripts/compare.sh; README.md and BENCHMARKING.md describe the method.
+//! Run it through scripts/bench.sh or scripts/compare.sh; docs/replay.md and BENCHMARKING.md describe the method.
 
 #[path = "../harness/host.rs"]
 mod host;

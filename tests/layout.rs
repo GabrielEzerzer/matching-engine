@@ -2,8 +2,8 @@
 
 use std::process::Command;
 
-const TOP_LEVEL_FOLDERS: [&str; 7] = [
-    ".github", "examples", "harness", "scripts", "setup", "src", "tests",
+const TOP_LEVEL_FOLDERS: [&str; 8] = [
+    ".github", "docs", "examples", "harness", "scripts", "setup", "src", "tests",
 ];
 const TOP_LEVEL_FILES: [&str; 10] = [
     ".gitattributes",
@@ -55,8 +55,8 @@ fn misplaced_names_files_outside_the_layout() {
         "src/lib.rs",
         "README.md",
         "notes.txt",
-        "docs/plan.md",
+        "notes/plan.md",
         "tests/layout.rs",
     ];
-    assert_eq!(misplaced(paths), ["notes.txt", "docs/plan.md"]);
+    assert_eq!(misplaced(paths), ["notes.txt", "notes/plan.md"]);
 }
