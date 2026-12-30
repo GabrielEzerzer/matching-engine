@@ -340,7 +340,10 @@ fn vmhwm_kib() -> u64 {
 
 fn burst_passes(args: &Args, out: &mut Json, ns_per_tick: f64) -> Result<(), String> {
     let throughput = if args.throughput {
-        Some(burst_throughput(args)?)
+        Some((
+            burst_throughput(args, read_records)?,
+            burst_throughput(args, read_events)?,
+        ))
     } else {
         None
     };
@@ -350,7 +353,7 @@ fn burst_passes(args: &Args, out: &mut Json, ns_per_tick: f64) -> Result<(), Str
     if counts(&alone) != counts(&backlog)
         || throughput
             .as_ref()
-            .is_some_and(|t| (t.messages, t.book_messages) != counts(&alone))
+            .is_some_and(|(t, _)| (t.messages, t.book_messages) != counts(&alone))
     {
         return Err("passes disagree on the message counts".into());
     }
@@ -358,12 +361,10 @@ fn burst_passes(args: &Args, out: &mut Json, ns_per_tick: f64) -> Result<(), Str
     out.num("book_messages", alone.book_messages);
     out.num("warmup_messages", alone.warmup.messages);
     out.float("warmup_s", alone.warmup.wall.as_secs_f64(), 3);
-    if let Some(t) = throughput {
-        out.float(
-            "throughput_msgs_per_s",
-            t.messages as f64 / t.busy.as_secs_f64(),
-            0,
-        );
+    if let Some((t, converted)) = throughput {
+        let rate = |t: &Throughput| t.messages as f64 / t.busy.as_secs_f64();
+        out.float("throughput_msgs_per_s", rate(&t), 0);
+        out.float("throughput_as_events_msgs_per_s", rate(&converted), 0);
         out.float("throughput_busy_s", t.busy.as_secs_f64(), 3);
         out.float("throughput_wall_s", t.wall.as_secs_f64(), 3);
     }
@@ -444,7 +445,13 @@ fn is_book(body: &[u8]) -> bool {
     )
 }
 
-fn observe(records: &[Record]) {
+fn read_records(records: &[Record]) {
+    for r in records {
+        black_box(r.message());
+    }
+}
+
+fn read_events(records: &[Record]) {
     for r in records {
         black_box(r.event());
     }
@@ -484,7 +491,7 @@ fn burst_warm_up(
     })
 }
 
-fn burst_throughput(args: &Args) -> Result<Throughput, String> {
+fn burst_throughput(args: &Args, sink: impl Fn(&[Record]) + Copy) -> Result<Throughput, String> {
     let wall = Instant::now();
     let mut reader = ChunkReader::open(&args.file, DEFAULT_CHUNK).map_err(|e| e.to_string())?;
     let mut burst = Burst::new();
@@ -501,7 +508,7 @@ fn burst_throughput(args: &Args) -> Result<Throughput, String> {
         let t0 = Instant::now();
         let r = range(reader.data(), left, end);
         let n = burst
-            .run(&reader.data()[..r.bytes], observe)
+            .run(&reader.data()[..r.bytes], sink)
             .map_err(|e| burst_error(&e))?;
         busy += t0.elapsed();
         reader.consume(n);
@@ -580,7 +587,7 @@ fn burst_latency(args: &Args, mode: Mode) -> Result<Latency, String> {
                     }
                 };
                 let consumed = burst
-                    .run(&data[at..at + used], observe)
+                    .run(&data[at..at + used], read_records)
                     .map_err(|e| burst_error(&e))?;
                 let t1 = tsc::stop();
                 black_box(consumed);
@@ -596,7 +603,7 @@ fn burst_latency(args: &Args, mode: Mode) -> Result<Latency, String> {
                 let t_start = tsc::start();
                 let consumed = burst
                     .run(&data[..r.bytes], |records| {
-                        observe(records);
+                        read_records(records);
                         let last = records.last().map_or(0, |r| r.message());
                         calls.push((tsc::stop(), last));
                     })
