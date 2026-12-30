@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use hdrhistogram::Histogram;
 use host::{Json, control_ms, cpus_allowed, loadavg};
+use matching_engine::Event;
 use matching_engine::burst::{Burst, BurstError, Cause, Record};
 use matching_engine::itch::{Frames, ItchError, split_frame};
 use matching_engine::replay::Replay;
@@ -341,8 +342,8 @@ fn vmhwm_kib() -> u64 {
 fn burst_passes(args: &Args, out: &mut Json, ns_per_tick: f64) -> Result<(), String> {
     let throughput = if args.throughput {
         Some((
-            burst_throughput(args, read_records)?,
-            burst_throughput(args, read_events)?,
+            burst_throughput(args, events_of)?,
+            burst_throughput(args, records_only)?,
         ))
     } else {
         None
@@ -361,10 +362,10 @@ fn burst_passes(args: &Args, out: &mut Json, ns_per_tick: f64) -> Result<(), Str
     out.num("book_messages", alone.book_messages);
     out.num("warmup_messages", alone.warmup.messages);
     out.float("warmup_s", alone.warmup.wall.as_secs_f64(), 3);
-    if let Some((t, converted)) = throughput {
+    if let Some((t, records)) = throughput {
         let rate = |t: &Throughput| t.messages as f64 / t.busy.as_secs_f64();
         out.float("throughput_msgs_per_s", rate(&t), 0);
-        out.float("throughput_as_events_msgs_per_s", rate(&converted), 0);
+        out.float("throughput_as_records_msgs_per_s", rate(&records), 0);
         out.float("throughput_busy_s", t.busy.as_secs_f64(), 3);
         out.float("throughput_wall_s", t.wall.as_secs_f64(), 3);
     }
@@ -445,15 +446,19 @@ fn is_book(body: &[u8]) -> bool {
     )
 }
 
-fn read_records(records: &[Record]) {
-    for r in records {
-        black_box(r.message());
+fn read_events(events: impl Iterator<Item = Event>) {
+    for event in events {
+        black_box(event);
     }
 }
 
-fn read_events(records: &[Record]) {
+fn events_of(records: &[Record]) {
+    read_events(records.iter().map(Record::event));
+}
+
+fn records_only(records: &[Record]) {
     for r in records {
-        black_box(r.event());
+        black_box(r.message());
     }
 }
 
@@ -587,7 +592,7 @@ fn burst_latency(args: &Args, mode: Mode) -> Result<Latency, String> {
                     }
                 };
                 let consumed = burst
-                    .run(&data[at..at + used], read_records)
+                    .run(&data[at..at + used], events_of)
                     .map_err(|e| burst_error(&e))?;
                 let t1 = tsc::stop();
                 black_box(consumed);
@@ -603,7 +608,7 @@ fn burst_latency(args: &Args, mode: Mode) -> Result<Latency, String> {
                 let t_start = tsc::start();
                 let consumed = burst
                     .run(&data[..r.bytes], |records| {
-                        read_records(records);
+                        events_of(records);
                         let last = records.last().map_or(0, |r| r.message());
                         calls.push((tsc::stop(), last));
                     })
@@ -764,7 +769,7 @@ fn throughput_pass(args: &Args) -> Result<Throughput, String> {
                 break;
             }
             let applied = replay.apply(&msg).map_err(|e| e.to_string())?;
-            black_box(applied.events.len());
+            read_events(applied.events.iter().copied());
             if replay.stats().messages - warm.messages >= limit {
                 done = true;
                 break;
@@ -837,7 +842,7 @@ fn latency_pass(args: &Args) -> Result<Latency, String> {
             }
             let applied = replay.apply(&msg).map_err(|e| e.to_string())?;
             let is_book = applied.command.is_some();
-            black_box(applied.events.len());
+            read_events(applied.events.iter().copied());
             let t1 = tsc::stop();
             let ticks = t1.wrapping_sub(t0);
             let stored = if ticks > u64::from(TICK_MASK) {

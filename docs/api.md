@@ -51,6 +51,6 @@ The burst engine (`burst`):
 - `apply` sends one `Command` to a locate's book and appends its events, as `OrderBook::apply` does. It changes no counters.
 - `snapshot` returns a locate's book as `OrderBook::snapshot` would; a locate that never received a command has an empty snapshot.
 - Every book starts in fixed tables. A book whose orders the tables cannot hold (an order id at or above 2^29, an id already resting in another book, a locate at or above 2^14, or full tables) moves to an `OrderBook` for good; results do not change. `Burst::with_limits` (tests and the `internals` feature) builds an engine with small tables to exercise this.
-- `burst` is compiled only on 64-bit targets, because of the address space its tables reserve. The rest of the crate builds on 32-bit targets too.
+- `Burst::new` panics on 32-bit targets, which do not have the address space its tables reserve. `Replay` works on them.
 - The tables reserve about 5 GiB of address space and use memory only for the parts a stream touches: about 2.5 GB for a full Nasdaq day. A hostile stream can make them use all of it, even with few orders resting.
 - `check_invariants` returns an error when a resting order in the tables is not where the id index points or sits at a level of another book, side or price, an occupied level is not listed, a side's price bound is below its best price, a side's off-window levels are out of order without being marked so, or a book is crossed; books moved to an `OrderBook` must pass `OrderBook::check_invariants`.
