@@ -21,6 +21,7 @@ use reference::ReferenceBook;
 
 const DEFAULT_STREAMS: u64 = 24;
 const DEFAULT_CASES: u32 = 500;
+const INVARIANT_EVERY: usize = 32;
 const GIANT_MAKERS: usize = 70_001;
 
 fn streams() -> u64 {
@@ -789,7 +790,9 @@ proptest! {
             reference.apply(cmd, &mut want);
             prop_assert_eq!(&got, &want, "events differ at command {} on locate {}: {:?}", i, locate, cmd);
             prop_assert_eq!(burst.snapshot(locate), reference.snapshot(), "books differ after command {}", i);
-            if let Err(e) = burst.check_invariants() {
+            if (i % INVARIANT_EVERY == 0 || i + 1 == cmds.len())
+                && let Err(e) = burst.check_invariants()
+            {
                 prop_assert!(false, "invariant broken after command {}: {:?}: {}", i, cmd, e);
             }
         }

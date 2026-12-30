@@ -7,7 +7,7 @@ use super::ladder::{KEY, Ladder, PRICE, TAIL, queue_full};
 
 impl Ladder {
     #[inline(never)]
-    pub(super) fn warm(&mut self, ring: &mut [Group; STAGES], g: usize) {
+    pub(super) fn warm(&mut self, ring: &mut [Group], g: usize) {
         let stage = |back: usize| (g + STAGES - back) % STAGES;
         let Ok([newest, middle, oldest]) = ring.get_disjoint_mut([stage(1), stage(2), stage(3)])
         else {

@@ -12,7 +12,7 @@ mod warm;
 
 use std::fmt;
 
-use group::{ADD, Cursor, FAULT, Group, PAIR, SLOW, is_book_kind, uncount};
+use group::{ADD, Cursor, FAULT, FRAME_READ, Group, PAIR, SLOW, assumed_events, uncount};
 use ladder::{ENTRIES, LEVELS, Ladder};
 pub use record::Record;
 
@@ -21,7 +21,8 @@ use crate::replay::{Ledger, ReplayBook, ReplayError, Stats};
 use crate::{Command, Event, Snapshot};
 
 const STAGES: usize = 4;
-const RECORD_SLACK: usize = 2;
+const BATCH: usize = 64;
+const SHORT_SLICE: usize = 2 * FRAME_READ;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BurstError {
@@ -51,12 +52,12 @@ pub struct Burst {
     ledger: Ledger,
     records: Vec<Record>,
     events: Vec<Event>,
+    ring: Vec<Group>,
     seq: u32,
 }
 
 struct Stop {
     delivered: usize,
-    message: u16,
     error: BurstError,
 }
 
@@ -82,6 +83,7 @@ impl Burst {
             ledger: Ledger::new(),
             records: Vec::new(),
             events: Vec::new(),
+            ring: Vec::new(),
             seq: 0,
         }
     }
@@ -91,36 +93,74 @@ impl Burst {
         data: &[u8],
         mut sink: F,
     ) -> Result<usize, BurstError> {
-        let mut ring: [Group; STAGES] = std::array::from_fn(|_| Group::new());
-        let mut cursor = Cursor {
-            offset: 0,
-            message: 0,
-            done: false,
-        };
+        if data.len() <= SHORT_SLICE {
+            return self.run_each_alone(data, sink);
+        }
+        let mut ring = std::mem::take(&mut self.ring);
+        ring.resize_with(STAGES, Group::new);
+        let used = self.run_groups(data, &mut ring, &mut sink);
+        self.ring = ring;
+        used
+    }
+
+    fn run_each_alone<F: FnMut(&[Record])>(
+        &mut self,
+        data: &[u8],
+        mut sink: F,
+    ) -> Result<usize, BurstError> {
+        let (mut offset, mut message) = (0, 0);
+        while let Some(length) = data.get(offset..).and_then(|rest| rest.first_chunk()) {
+            let next = offset + 2 + usize::from(u16::from_be_bytes(*length));
+            if next > data.len() {
+                break;
+            }
+            let produced = self
+                .run_exact(data, offset, message, 0)
+                .map_err(|cause| BurstError { offset, cause })?;
+            if produced > 0 {
+                sink(&self.records[..produced]);
+            }
+            offset = next;
+            message += 1;
+        }
+        Ok(offset)
+    }
+
+    fn run_groups<F: FnMut(&[Record])>(
+        &mut self,
+        data: &[u8],
+        ring: &mut [Group],
+        sink: &mut F,
+    ) -> Result<usize, BurstError> {
+        for group in ring.iter_mut() {
+            group.clear();
+        }
+        let mut cursor = Cursor::default();
         let mut last = usize::MAX;
         let mut g = 0;
         loop {
             if cursor.done {
                 ring[g % STAGES].clear();
             } else {
-                ring[g % STAGES].fill(data, &mut cursor, &self.ladder);
+                let stats = &mut self.ledger.stats;
+                ring[g % STAGES].fill(data, &mut cursor, &self.ladder, stats);
                 if cursor.done {
                     last = g;
                 }
             }
-            self.ladder.warm(&mut ring, g);
+            self.ladder.warm(ring, g);
             if g + 1 >= STAGES {
-                let group = &ring[(g + 1) % STAGES];
-                match self.execute(group, data) {
-                    Ok(count) if count > 0 => sink(&self.records[..count]),
-                    Ok(_) => {}
-                    Err(stop) => {
-                        if stop.delivered > 0 {
-                            sink(&self.records[..stop.delivered]);
-                        }
-                        self.uncount_rest(group, data, &stop);
-                        return Err(stop.error);
-                    }
+                let executed = self.execute(&ring[(g + 1) % STAGES], data);
+                let count = match &executed {
+                    Ok(count) => *count,
+                    Err(stop) => stop.delivered,
+                };
+                if count > 0 {
+                    sink(&self.records[..count]);
+                }
+                if let Err(stop) = executed {
+                    self.uncount_after(data, stop.error.offset, cursor.counted);
+                    return Err(stop.error);
                 }
                 if g + 1 - STAGES == last {
                     return Ok(cursor.offset);
@@ -161,37 +201,18 @@ impl Burst {
     #[inline(never)]
     fn execute(&mut self, group: &Group, data: &[u8]) -> Result<usize, Stop> {
         self.seq = self.seq.wrapping_add(64);
-        group.count(&mut self.ledger.stats);
-        self.reserve_records(group.events);
         let (mut adds, mut outs, mut slows, mut base) = (0usize, 0usize, 0usize, 0usize);
         let (seq, first_message) = (self.seq, group.first_message);
         loop {
-            let mut cut = usize::from(group.slows[slows]);
+            self.reserve_records(base + BATCH);
             let first_add = adds;
             let ladder = &mut self.ladder;
-            let records = &mut self.records[base..];
-            while usize::from(group.adds[adds]) < cut {
-                let k = usize::from(group.adds[adds]);
-                let cmd = &group.cmds[k];
-                let at = usize::from(cmd.events_before);
-                let message = first_message.wrapping_add(u32::from(cmd.message));
-                if !ladder.put(cmd, seq.wrapping_add(k as u32), records, at, message) {
-                    cut = k - usize::from(cmd.op == ADD | PAIR);
-                    break;
-                }
-                adds += 1;
-            }
-            while usize::from(group.outs[outs]) < cut {
-                let k = usize::from(group.outs[outs]);
-                let cmd = &group.cmds[k];
-                let at = usize::from(cmd.events_before);
-                let message = first_message.wrapping_add(u32::from(cmd.message));
-                if !ladder.take_out(cmd, seq.wrapping_add(k as u32), records, at, message) {
-                    cut = k;
-                    break;
-                }
-                outs += 1;
-            }
+            let Some(records) = self.records[base..].first_chunk_mut::<BATCH>() else {
+                unreachable!("a whole batch was reserved");
+            };
+            let mut cut = usize::from(group.slows[slows]);
+            (adds, cut) = ladder.put_until(group, adds, cut, seq, records);
+            (outs, cut) = ladder.take_out_until(group, outs, cut, seq, records);
             while adds > first_add && usize::from(group.adds[adds - 1]) >= cut {
                 adds -= 1;
                 ladder.undo_add(&group.cmds[usize::from(group.adds[adds])]);
@@ -200,11 +221,23 @@ impl Burst {
                 return Ok(base + group.events);
             }
             let cmd = group.cmds[cut];
-            let at = base + usize::from(cmd.events_before);
-            let (produced, assumed) =
-                self.run_exact(group, cmd.op, cmd.offset, cmd.message, data, at)?;
-            base = at + produced - usize::from(cmd.events_before) - assumed;
-            self.reserve_records(base + group.events);
+            let events_before = usize::from(cmd.events_before);
+            let at = base + events_before;
+            let offset = group.start + cmd.offset as usize;
+            let mut assumed = 0;
+            if cmd.op & FAULT == 0 {
+                let kind = data.get(offset + 2).copied().unwrap_or_default();
+                uncount(&mut self.ledger.stats, kind);
+                assumed = assumed_events(kind);
+            }
+            let message = first_message.wrapping_add(u32::from(cmd.message));
+            let produced = self
+                .run_exact(data, offset, message, at)
+                .map_err(|cause| Stop {
+                    delivered: at,
+                    error: BurstError { offset, cause },
+                })?;
+            base = at + produced - events_before - assumed;
             slows += usize::from(cmd.op & SLOW != 0);
             outs += usize::from(usize::from(group.outs[outs]) == cut);
             adds += usize::from(cmd.op == ADD || cmd.op == PAIR);
@@ -214,71 +247,44 @@ impl Burst {
     #[inline(never)]
     fn run_exact(
         &mut self,
-        group: &Group,
-        op: u8,
-        offset: u32,
-        message: u16,
         data: &[u8],
+        offset: usize,
+        message: u32,
         at: usize,
-    ) -> Result<(usize, usize), Stop> {
-        let offset = group.start + offset as usize;
-        let precounted = op & FAULT == 0;
-        let kind = data.get(offset + 2).copied().unwrap_or(0);
-        let assumed = usize::from(precounted && is_book_kind(kind));
-        if precounted {
-            uncount(&mut self.ledger.stats, kind);
-        }
-        let stop = |cause| Stop {
-            delivered: at,
-            message,
-            error: BurstError { offset, cause },
-        };
-        let decoded = decode_frame(data, offset);
-        let msg = match &decoded {
-            Ok(msg) => msg,
-            Err(error) => return Err(stop(Cause::Frame(*error))),
-        };
+    ) -> Result<usize, Cause> {
+        let msg = decode_frame(data, offset).map_err(Cause::Frame)?;
         let locate = msg.header().locate;
         self.events.clear();
         let ladder = &mut self.ladder;
-        if let Err(error) = self
-            .ledger
-            .apply(msg, &mut self.events, || ladder.exact(locate))
-        {
-            return Err(stop(Cause::Replay(error)));
+        self.ledger
+            .apply(&msg, &mut self.events, || ladder.exact(locate))
+            .map_err(Cause::Replay)?;
+        let produced = self.events.len();
+        self.reserve_records(at + produced);
+        for (record, &event) in self.records[at..].iter_mut().zip(&self.events) {
+            *record = Record::from_event(event, locate, message);
         }
-        self.reserve_records(at + self.events.len());
-        let index = group.first_message.wrapping_add(u32::from(message));
-        for (i, &event) in self.events.iter().enumerate() {
-            self.records[at + i] = Record::from_event(event, locate, index);
-        }
-        Ok((self.events.len(), assumed))
+        Ok(produced)
     }
 
     fn reserve_records(&mut self, count: usize) {
-        if self.records.len() < count + RECORD_SLACK {
-            self.records.resize(count + RECORD_SLACK, Record::default());
+        if self.records.len() < count {
+            self.records.resize(count, Record::default());
         }
     }
 
     #[cold]
-    fn uncount_rest(&mut self, group: &Group, data: &[u8], stop: &Stop) {
-        let precounted_end = group.messages - u32::from(group.ends_in_fault);
-        let (mut offset, mut message) = (stop.error.offset, u32::from(stop.message));
-        loop {
-            let Ok(Some((_, used))) = itch::split_frame(data.get(offset..).unwrap_or_default())
-            else {
-                return;
-            };
-            offset += used;
-            message += 1;
-            let Some(&kind) = data.get(offset + 2) else {
-                return;
-            };
-            if message >= precounted_end {
-                return;
+    fn uncount_after(&mut self, data: &[u8], failed: usize, counted: usize) {
+        let mut offset = failed;
+        while let Ok(Some((body, used))) =
+            itch::split_frame(data.get(offset..counted).unwrap_or_default())
+        {
+            if offset != failed
+                && let Some(&kind) = body.first()
+            {
+                uncount(&mut self.ledger.stats, kind);
             }
-            uncount(&mut self.ledger.stats, kind);
+            offset += used;
         }
     }
 }
