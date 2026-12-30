@@ -69,7 +69,9 @@ impl Default for Burst {
 
 impl Burst {
     pub fn new() -> Self {
-        assert!(usize::BITS >= 64, "Burst needs a 64-bit target");
+        if cfg!(not(target_pointer_width = "64")) {
+            panic!("Burst needs a 64-bit target");
+        }
         Self::with_ladder(Ladder::new(ENTRIES, LEVELS))
     }
 
