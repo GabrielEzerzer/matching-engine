@@ -131,7 +131,7 @@ A plan is a JSON file in `scripts/kaggle-plans/`. It names a base label, every l
 - `window`: `compare.sh -w WINDOW` of the base's and the group winner's `bench` binaries, the guardrail comparison. The runner records its interval; whether the guardrail passed is read from the interval's upper end against the declared margin, not from the verdict;
 - `golden`: the golden check (`replay --check`) and `cargo test --all-targets` (without and with `--features internals`) in a group winner's or named label's checkout;
 - `diff_slice`: builds and runs `examples/diff_slice` in a group winner's or named label's checkout;
-- `bench`: `scripts/bench.sh` of one label, for a baseline table; `engine` (`single` or `burst`) adds `-e`. `burst-total.json` uses it to measure both engines; its base, `burst-base`, is a local branch of `0e5ddb4` whose `examples/bench.rs` has the `Replay` passes (`throughput_pass`, `latency_pass` and what they call) of this version, so that both builds are timed by the same code.
+- `bench`: `scripts/bench.sh` of one label, for a baseline table.
 
 `window`, `golden` and `diff_slice` targeting a `group` are skipped when that group has no winner, and their note says why. Each confirmation must run as a separate block, as "Procedure for optimisation rounds" requires: the plan is refused unless at least one `aa`, `bench` or `window` step, or a `compare` of a candidate outside the group, comes between the group's last comparison and its `confirm_best`. When none of those steps finishes on the day, the confirmation is skipped and says so.
 

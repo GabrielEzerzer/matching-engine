@@ -24,7 +24,7 @@ All 268,744,780 messages of 30 December 2019 on one pinned core of a cloud VM (G
 | `Burst` handing over its own records | | 21.94 million |
 | Latency p50, p99, p99.9 | 156, 562, 1058 ns | 130, 588, 2374 ns |
 
-Between the fastest and slowest of three runs, throughput differed by at most 2.2% of the median and the latency percentiles by at most 5%. The slowest single message varied far more, up to 1.5 times its median. Huge pages are `GLIBC_TUNABLES=glibc.malloc.hugetlb=1`, set for both builds. `Replay`'s own 12% came with the change that lets both engines share their bookkeeping; it wasn't studied further.
+Between the fastest and slowest of three runs, throughput differed by at most 2.2% of the median and the latency percentiles by at most 5%. The slowest single message varied far more, up to 2.1 times its median. Huge pages are `GLIBC_TUNABLES=glibc.malloc.hugetlb=1`, set for both builds. `Replay`'s own 12% came with the change that lets both engines share their bookkeeping; it wasn't studied further.
 
 **The aim was ten times, and this is not ten times.** 3.13× with huge pages is the best fair figure found. [What limits it](#what-limits-it) explains why the rest isn't there on one core of this machine.
 
@@ -73,7 +73,7 @@ Parsing and matching can't be separated in `Burst`: it parses one group while ea
 
 ### What limits it
 
-`Burst` spends about 127 cycles and 361 instructions a message, 2.8 instructions a cycle, with 1.1 mispredicted branches. Ten times the old throughput is 12.6 ns a message, about 40 cycles, for everything: checking the frame, reading its fields, updating the id index, the queue and the level, and producing the event. `Replay`'s parser alone takes 13.8 ns. The waiting has mostly gone; what remains is work, and cutting it to under a third would mean dropping checks or events. More cores would help, since books are independent, but that is a different claim and isn't made here.
+`Burst` spends about 127 cycles and 361 instructions a message, 2.8 instructions a cycle, with 1.1 mispredicted branches. Ten times the old throughput is 12.6 ns a message, about 40 cycles at the 3.2 GHz the core ran at, for everything: checking the frame, reading its fields, updating the id index, the queue and the level, and producing the event. `Replay`'s parser alone takes 13.8 ns. The waiting has mostly gone; what remains is work, and cutting it to under a third would mean dropping checks or events. More cores would help, since books are independent, but that is a different claim and isn't made here.
 
 ### What didn't work
 
@@ -119,7 +119,7 @@ What the replay covers and whether matching is correct are separate questions. T
 
 ## Limits
 
-- `Burst` needs messages waiting to be fast. Fed one at a time, its latency is a little below `Replay`'s with huge pages, but without them its p99.9 is about twice that of the code before this work.
+- `Burst` needs messages waiting to be fast. Fed one at a time, its latency is a little below `Replay`'s with huge pages, but without them its p99 is about 5% higher and its p99.9 about 2.2 times that of the code before this work.
 - It reserves about 5 GiB of address space, and a hostile stream can make it use all of it.
 - A hostile stream can also slow it down without changing its results ([#46](https://github.com/GabrielEzerzer/matching-engine/issues/46)).
 - Order ids from 2^29 and stock locates from 2^14 move that book to an ordinary `OrderBook`, which is slower. Neither test day needs it.
@@ -131,6 +131,7 @@ This page used to give 2.38 million messages a second, 310 ns p50, 1.7 µs p99 a
 ## Reproduce it
 
 ```sh
+export ITCH_DIR="$HOME/.local/share/itch"
 scripts/fetch-itch.sh
 cargo build --release --example replay
 "${CARGO_TARGET_DIR:-target}"/release/examples/replay --engine burst --check harness/golden/12302019.txt "$ITCH_DIR"/12302019.NASDAQ_ITCH50

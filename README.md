@@ -35,7 +35,8 @@ export ITCH_DIR="$HOME/.local/share/itch"
 scripts/fetch-itch.sh                       # the ITCH sample, 3.5 GB compressed
 cargo build --release --example replay
 "${CARGO_TARGET_DIR:-target}"/release/examples/replay --check harness/golden/12302019.txt "$ITCH_DIR"/12302019.NASDAQ_ITCH50
-scripts/bench.sh -e burst > bench.jsonl     # leave out -e burst for Replay
+export GLIBC_TUNABLES=glibc.malloc.hugetlb=1     # huge pages, as in the table above
+scripts/bench.sh -e burst > bench.jsonl          # leave out -e burst for Replay
 ```
 
 The replay and benchmark run on Linux. [docs/replay.md](docs/replay.md) covers the data, the golden hash, the differential replay and the benchmark, [docs/testing.md](docs/testing.md) the tests, and [BENCHMARKING.md](BENCHMARKING.md) how two builds are compared.
