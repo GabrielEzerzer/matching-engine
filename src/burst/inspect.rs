@@ -76,6 +76,13 @@ impl Ladder {
             return Ok(None);
         }
         let side = book_side & 1;
+        if !self.far_marked_unsorted(book_side)
+            && !self.far[book_side as usize].is_sorted_by_key(|e| e.0)
+        {
+            return Err(format!(
+                "book side {book_side}: off-window levels are out of order but not marked so"
+            ));
+        }
         let mut best: Option<u32> = None;
         for level in self.book_levels(book_side) {
             let l = self.levels[level as usize];

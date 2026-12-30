@@ -1,7 +1,7 @@
 //! Price levels and order queues of every table book: a window of levels by tick per side, and levels off the window.
 //! An order is its entry in its level's append-only queue; a cancel zeroes the entry, and queues are cleaned up lazily.
 
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::HashMap;
 
 use super::table::Table;
 use crate::OrderBook;
@@ -42,6 +42,7 @@ pub(super) struct Book {
     pub(super) bound: [u64; 2],
     base: [u32; 2],
     fine: [bool; 2],
+    far_unsorted: [bool; 2],
     pub(super) plain: bool,
 }
 
@@ -50,6 +51,7 @@ impl Book {
         bound: [u64::MAX; 2],
         base: [0; 2],
         fine: [false; 2],
+        far_unsorted: [false; 2],
         plain: true,
     };
 }
@@ -62,7 +64,7 @@ pub(super) struct Ladder {
     listed: Table<u64, RUNG_WORDS>,
     made: Table<u64, RUNG_WORDS>,
     free_blocks: Vec<Vec<u32>>,
-    pub(super) far: Vec<BinaryHeap<(u32, u32)>>,
+    pub(super) far: Vec<Vec<(u32, u32)>>,
     overflow: HashMap<u64, u32, IdHashBuilder>,
     spare: Vec<u32>,
     entries_used: usize,
@@ -142,7 +144,7 @@ impl Ladder {
             listed: Table::filled(0),
             made: Table::filled(0),
             free_blocks: vec![Vec::new(); SIZE_CLASSES],
-            far: vec![BinaryHeap::new(); 2 * BOOKS],
+            far: vec![Vec::new(); 2 * BOOKS],
             overflow: HashMap::default(),
             spare: Vec::new(),
             entries_used: 1 << FIRST_CLASS,
@@ -426,7 +428,12 @@ impl Ladder {
             self.overflow.insert(overflow_key(book_side, price), level);
         }
         self.levels[level as usize] = [0, 0, price, LISTED];
-        self.far[book_side as usize].push((price_key(price, book_side & 1), level));
+        let far = &mut self.far[book_side as usize];
+        let key = price_key(price, book_side & 1);
+        if far.last().is_some_and(|e| e.0 > key) {
+            self.books[book_side as usize / 2].far_unsorted[book_side as usize & 1] = true;
+        }
+        far.push((key, level));
         level
     }
 
@@ -507,41 +514,44 @@ impl Ladder {
     fn refill(&mut self, book: usize, side: u32) {
         let (si, book_side) = (side as usize, book as u32 * 2 + side);
         self.sweep(book, side, WINDOW);
-        while let Some(&(_, level)) = self.far[book_side as usize].peek() {
+        if std::mem::take(&mut self.books[book].far_unsorted[si]) {
+            self.far[book_side as usize].sort_unstable();
+        }
+        while let Some(&(_, level)) = self.far[book_side as usize].last() {
             if self.alive(level as usize) {
                 break;
             }
             self.far[book_side as usize].pop();
             self.free_level(book_side, level);
         }
-        let Some(&(top, _)) = self.far[book_side as usize].peek() else {
-            self.books[book].bound[si] = 0;
+        let far = &self.far[book_side as usize];
+        let b = &mut self.books[book];
+        let Some(&(top, _)) = far.last() else {
+            b.bound[si] = 0;
             return;
         };
-        let mut fine = self.books[book].fine[si];
-        let mut base = window_below(tick(price_key(top, side), side, fine));
-        let mut near = Vec::new();
-        while let Some(&(key, level)) = self.far[book_side as usize].peek() {
-            if tick(price_key(key, side), side, fine) < base {
+        b.bound[si] = u64::from(top) + 1;
+        b.base[si] = window_below(tick(price_key(top, side), side, b.fine[si]));
+        let base = b.base[si];
+        let off_grid = far
+            .iter()
+            .rev()
+            .map(|e| price_key(e.0, side))
+            .take_while(|&p| tick(p, side, false) >= base)
+            .any(|p| p % 100 != 0);
+        if !b.fine[si] && off_grid {
+            b.fine[si] = true;
+            b.base[si] = window_below(top);
+        }
+        let (base, fine) = (b.base[si], b.fine[si]);
+        while let Some(&(key, level)) = self.far[book_side as usize].last() {
+            let t = tick(price_key(key, side), side, fine);
+            if t < base {
                 break;
             }
             self.far[book_side as usize].pop();
-            if self.alive(level as usize) {
-                near.push((key, level));
-            } else {
+            if !self.alive(level as usize) {
                 self.free_level(book_side, level);
-            }
-        }
-        if !fine && near.iter().any(|e| price_key(e.0, side) % 100 != 0) {
-            fine = true;
-            base = window_below(top);
-        }
-        let b = &mut self.books[book];
-        (b.bound[si], b.base[si], b.fine[si]) = (u64::from(top) + 1, base, fine);
-        for (key, level) in near {
-            let t = tick(price_key(key, side), side, fine);
-            if t < base {
-                self.far[book_side as usize].push((key, level));
                 continue;
             }
             let r = rung(book_side, t);
@@ -577,6 +587,10 @@ impl Ladder {
         (l[HEAD]..l[TAIL])
             .map(|p| self.log[p as usize])
             .filter(|e| e[QTY] != 0)
+    }
+
+    pub(super) fn far_marked_unsorted(&self, book_side: u32) -> bool {
+        self.books[book_side as usize / 2].far_unsorted[book_side as usize & 1]
     }
 
     pub(super) fn made_word(&self, word: usize) -> u64 {
