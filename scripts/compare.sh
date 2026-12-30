@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Compares two preserved benchmark binaries in alternating pairs on the same input and CPU.
 #
-#   scripts/compare.sh [-s STAT] [-n PAIRS] [-c CPU] [-l LIMIT] [-t] [-w WINDOW] [-m PART] [-f FLOOR]
-#                      BASELINE CANDIDATE [FILE]
+#   scripts/compare.sh [-s STAT] [-n PAIRS] [-c CPU] [-l LIMIT] [-t] [-w WINDOW] [-e ENGINE] [-m PART]
+#                      [-f FLOOR] BASELINE CANDIDATE [FILE]
 #   scripts/compare.sh -r EARLIER [-s STAT] [-f FLOOR]
 #
 # BASELINE and CANDIDATE are bench binaries kept by scripts/bench-build.sh; their recorded build
@@ -11,7 +11,9 @@
 # (3 in each order) and defaults to 6; CPU defaults to the last CPU, FILE to $ITCH_DIR/12302019.NASDAQ_ITCH50
 # (ITCH_DIR defaults to ${XDG_DATA_HOME:-$HOME/.local/share}/itch). LIMIT stops each run after that many messages. Each run is the
 # latency pass only; -t adds the throughput pass and compares throughput too. -w WINDOW
-# (HH:MM:SS-HH:MM:SS) passes --window to bench, so only that part of the day is timed.
+# (HH:MM:SS-HH:MM:SS) passes --window to bench, so only that part of the day is timed. -e ENGINE
+# passes --engine to both binaries; with burst the latency statistics are the alone_* and backlog_*
+# ones.
 #
 # -m PART compares microbenchmarks instead (examples/micro.rs; PART is side, level, orders, book or
 # parse): BASELINE and CANDIDATE are then the micro binaries scripts/bench-build.sh keeps beside
@@ -60,8 +62,9 @@ rerun=""
 target=""
 window=""
 part=""
-usage() { sed -n '2,51p' "$0"; exit 2; }
-while getopts "s:n:c:l:tw:m:f:r:h" opt; do
+engine=""
+usage() { sed -n '2,53p' "$0"; exit 2; }
+while getopts "s:n:c:l:tw:e:m:f:r:h" opt; do
     case "$opt" in
         s) target="$OPTARG" ;;
         n) pairs="$OPTARG" ;;
@@ -69,6 +72,7 @@ while getopts "s:n:c:l:tw:m:f:r:h" opt; do
         l) limit="$OPTARG" ;;
         t) tput=1 ;;
         w) window="$OPTARG" ;;
+        e) engine="$OPTARG" ;;
         m) part="$OPTARG" ;;
         f) floor="$OPTARG" ;;
         r) rerun="$OPTARG" ;;
@@ -99,7 +103,7 @@ case "$pairs" in '' | *[!0-9]*) die "bad -n $pairs" ;; esac
 for b in "$base" "$cand"; do [ -x "$b" ] || die "not an executable: $b"; done
 [ -f "$file" ] || die "no ITCH file at $file (see scripts/fetch-itch.sh)"
 if [ -n "$part" ]; then
-    [ -z "$limit$window" ] && [ "$tput" = 0 ] || die "-m takes none of -l, -w and -t"
+    [ -z "$limit$window$engine" ] && [ "$tput" = 0 ] || die "-m takes none of -l, -w, -e and -t"
 fi
 command -v taskset >/dev/null || die "taskset not found (util-linux)"
 
@@ -134,7 +138,7 @@ trap 'rm -f "$runs"' EXIT
 printf '{"meta":true,"cpu":"%s","file":"%s","limit":"%s","throughput_pass":%s,"baseline":"%s","candidate":"%s","baseline_sha256":"%s","candidate_sha256":"%s"%s}\n' \
     "$cpu" "$(basename "$file")" "${limit:-none}" "$([ "$tput" = 1 ] && echo true || echo false)" \
     "$label_b" "$label_c" "$sha_b" "$sha_c" \
-    "${window:+,\"window\":\"$window\"}${part:+,\"part\":\"$part\"}" > "$runs"
+    "${window:+,\"window\":\"$window\"}${part:+,\"part\":\"$part\"}${engine:+,\"engine\":\"$engine\"}" > "$runs"
 # Refuse a bad -s or -f now rather than after the runs.
 "${summarise[@]}" --check "$runs"
 
@@ -161,7 +165,7 @@ for p in $(seq 1 "$pairs"); do
         if [ -n "$part" ]; then
             args=("$part")
         else
-            args=(${limit:+--limit "$limit"} ${window:+--window "$window"} $tflag)
+            args=(${limit:+--limit "$limit"} ${window:+--window "$window"} ${engine:+--engine "$engine"} $tflag)
         fi
         line="$(taskset -c "$cpu" "$bin" "${args[@]}" --commit "$lab" "$file")" ||
             die "pair $p run $pos ($role) failed"
