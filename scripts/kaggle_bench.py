@@ -27,6 +27,7 @@ from types import SimpleNamespace
 PLAN = None
 
 KINDS = ("aa", "compare", "confirm_best", "window", "golden", "diff_slice", "bench")
+ENGINES = ("single", "burst")
 PARTS = ("side", "level", "orders", "book", "parse")
 MICRO_STATS = ("ns_per_op_median", "ns_per_op_min")
 WINDOW_STATS = tuple(f"{s}_{q}_ns" for s in ("all", "book") for q in ("mean", "p50", "p99", "p999"))
@@ -223,6 +224,8 @@ def validate(plan):
             runs = s.get("runs")
             if not isinstance(runs, int) or isinstance(runs, bool) or runs < 1:
                 err(f"{where}: runs must be at least 1, not {runs!r}")
+            if s.get("engine", "single") not in ENGINES:
+                err(f"{where}: engine must be one of {', '.join(ENGINES)}, not {s['engine']!r}")
         if isinstance(sid, str):
             seen[sid] = s
     return errs
@@ -296,8 +299,9 @@ def checkout_argvs(bundle, br, dest):
 
 
 def bench_argv(plan, L, s):
-    return [str(L.src / s["label"] / "scripts" / "bench.sh"), "-n", str(s["runs"]),
+    argv = [str(L.src / s["label"] / "scripts" / "bench.sh"), "-n", str(s["runs"]),
             "-c", str(plan.get("cpu", DEFAULT_CPU))]
+    return argv + ["-e", s["engine"]] if "engine" in s else argv
 
 
 def setup_lines(plan, L):
@@ -740,8 +744,9 @@ class Kernel:
         if summary is None or code:
             return rec.update(state="failed", note=f"exit {code}{'' if summary else ', no summary line'}; "
                                                    f"see {out.name}.err")
-        med = {k: (summary.get(k) or {}).get("median") for k in ("all_p50_ns", "throughput_msgs_per_s")}
-        rec.update(state="done", note=f"median all_p50_ns {med['all_p50_ns']}, "
+        p50 = "alone_all_p50_ns" if s.get("engine") == "burst" else "all_p50_ns"
+        med = {k: (summary.get(k) or {}).get("median") for k in (p50, "throughput_msgs_per_s")}
+        rec.update(state="done", note=f"median {p50} {med[p50]}, "
                                       f"throughput_msgs_per_s {med['throughput_msgs_per_s']}")
 
     def steps(self):
@@ -919,6 +924,16 @@ class SelfTest(unittest.TestCase):
 
     def test_valid_plan(self):
         self.assertEqual(validate(fixture_plan()), [])
+
+    def test_bench_engine(self):
+        plan = fixture_plan()
+        step = next(s for s in plan["steps"] if s["kind"] == "bench")
+        self.assertNotIn("-e", bench_argv(plan, layout(PurePosixPath("/kaggle")), step))
+        step["engine"] = "burst"
+        self.assertEqual(validate(plan), [])
+        self.assertEqual(bench_argv(plan, layout(PurePosixPath("/kaggle")), step)[-2:], ["-e", "burst"])
+        step["engine"] = "fast"
+        self.assertIn("engine must be one of", " ".join(validate(plan)))
 
     def test_shipped_plans_are_valid(self):
         for p in sorted((Path(__file__).resolve().parent / "kaggle-plans").glob("*.json")):
