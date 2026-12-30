@@ -438,11 +438,27 @@ mod tests {
 
     #[test]
     fn full_tables_give_the_results_of_replay() {
-        for (seed, entries, extra_levels) in [(7, 64, 0), (11, 256, 8), (13, 1 << 12, 64)] {
+        for (seed, entries, extra_levels) in
+            [(7, 64, 0), (11, 1 << 12, 4_110), (13, 1 << 14, 4_200)]
+        {
             check(
                 &stream(seed, 6_000),
                 Burst::with_limits(entries, extra_levels),
             );
+        }
+        for seed in 41..45 {
+            for entries in [200, 300, 600, 1_500, 5_000] {
+                let few_levels = |s: &mut Stream, side: u8| {
+                    let step = s.next(4) as u32 * 100;
+                    if side == b'B' {
+                        10_000 - step
+                    } else {
+                        10_100 + step
+                    }
+                };
+                let data = deep_stream(seed, 6_000, few_levels);
+                check(&data, Burst::with_limits(entries, 4_104));
+            }
         }
     }
 
@@ -478,6 +494,24 @@ mod tests {
                     let (id, new_id) = (id.to_be_bytes(), new_id.to_be_bytes());
                     s.frame(b'U', 1, &[&id, &new_id, &shares, &price.to_be_bytes()]);
                 }
+            }
+        }
+        s.bytes
+    }
+
+    fn deep_stream(seed: u64, messages: u64, price: impl Fn(&mut Stream, u8) -> u32) -> Vec<u8> {
+        let mut s = Stream {
+            bytes: Vec::new(),
+            seed,
+        };
+        for id in 1..messages {
+            if s.next(10) < 7 {
+                let side = if s.next(2) == 0 { b'B' } else { b'S' };
+                let price = price(&mut s, side);
+                add_order(&mut s, id, side, price);
+            } else {
+                let gone = s.next(id);
+                s.frame(b'D', 1, &[&gone.to_be_bytes()]);
             }
         }
         s.bytes

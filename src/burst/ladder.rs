@@ -533,13 +533,14 @@ impl Ladder {
         b.bound[si] = u64::from(top) + 1;
         b.base[si] = window_below(tick(price_key(top, side), side, b.fine[si]));
         let base = b.base[si];
-        let off_grid = far
-            .iter()
-            .rev()
-            .map(|e| price_key(e.0, side))
-            .take_while(|&p| tick(p, side, false) >= base)
-            .any(|p| p % 100 != 0);
-        if !b.fine[si] && off_grid {
+        let off_grid = !b.fine[si]
+            && far
+                .iter()
+                .rev()
+                .map(|e| price_key(e.0, side))
+                .take_while(|&p| tick(p, side, false) >= base)
+                .any(|p| p % 100 != 0);
+        if off_grid {
             b.fine[si] = true;
             b.base[si] = window_below(top);
         }
