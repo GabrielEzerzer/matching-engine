@@ -11,6 +11,7 @@ pub mod itch;
 mod level;
 #[forbid(unsafe_code)]
 mod orders;
+#[cfg(target_pointer_width = "64")]
 mod prefetch;
 #[forbid(unsafe_code)]
 pub mod replay;
