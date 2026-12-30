@@ -457,7 +457,11 @@ mod tests {
         s.frame(b'A', 1, &fields);
     }
 
-    fn wide_stream(seed: u64, messages: usize, base: u32, apart: bool) -> Vec<u8> {
+    fn wide_stream(
+        seed: u64,
+        messages: usize,
+        mut price: impl FnMut(&mut Stream, u8) -> u32,
+    ) -> Vec<u8> {
         let mut s = Stream {
             bytes: Vec::new(),
             seed,
@@ -465,13 +469,7 @@ mod tests {
         for _ in 0..messages {
             let (id, new_id) = (s.next(60), s.next(60));
             let side = if s.next(2) == 0 { b'B' } else { b'S' };
-            let step = if s.next(12) == 0 { 1 } else { 100 };
-            let near = base.saturating_add(s.next(3_000) as u32 * step);
-            let price = match (apart, side) {
-                (false, _) => near,
-                (true, b'B') => near / 200 * 100,
-                (true, _) => near / 2 + (1 << 31),
-            };
+            let price = price(&mut s, side);
             match s.next(10) {
                 0..=4 => add_order(&mut s, id, side, price),
                 5 | 6 => s.frame(b'D', 1, &[&id.to_be_bytes()]),
@@ -487,13 +485,73 @@ mod tests {
 
     #[test]
     fn prices_across_many_windows_give_the_results_of_replay() {
-        for (n, base) in [500, 1_000_000, 4_294_000_000].into_iter().enumerate() {
-            for apart in [false, true] {
-                check(
-                    &wide_stream(21 + n as u64, 20_000, base, apart),
-                    Burst::new(),
-                );
+        for seed in 21..27 {
+            for base in [0, 1_000_000, 2_147_000_000] {
+                let spread = |s: &mut Stream, side: u8| {
+                    let cents = base + s.next(3_000) as u32 * 100;
+                    let price = if s.next(400) == 0 {
+                        cents + s.next(100) as u32
+                    } else {
+                        cents
+                    };
+                    if side == b'B' {
+                        price
+                    } else {
+                        price.saturating_add(1 << 31)
+                    }
+                };
+                check(&wide_stream(seed, 3_000, spread), Burst::new());
             }
+        }
+    }
+
+    #[test]
+    fn the_smallest_and_largest_prices_give_the_results_of_replay() {
+        for seed in 31..37 {
+            for near in [200, 2_000] {
+                let extremes = |s: &mut Stream, _: u8| {
+                    let from_end = s.next(near) as u32;
+                    if s.next(2) == 0 {
+                        from_end
+                    } else {
+                        u32::MAX - from_end
+                    }
+                };
+                check(&wide_stream(seed, 3_000, extremes), Burst::new());
+                let one_side = |s: &mut Stream, side: u8| {
+                    let from_end = s.next(near) as u32;
+                    if side == b'B' {
+                        from_end
+                    } else {
+                        u32::MAX - from_end
+                    }
+                };
+                check(&wide_stream(seed, 3_000, one_side), Burst::new());
+            }
+        }
+    }
+
+    #[test]
+    fn off_cent_prices_entering_the_window_give_the_results_of_replay() {
+        for (side, top) in [(b'B', 900_000_000), (b'S', 100)] {
+            let mut s = Stream {
+                bytes: Vec::new(),
+                seed: 1,
+            };
+            add_order(&mut s, 1, side, top);
+            add_order(&mut s, 2, side, 1_000_050);
+            s.frame(b'D', 1, &[&1u64.to_be_bytes()]);
+            add_order(
+                &mut s,
+                3,
+                side ^ b'B' ^ b'S',
+                top.midpoint(1_000_000) + 100_000,
+            );
+            s.frame(b'D', 1, &[&3u64.to_be_bytes()]);
+            for (id, price) in (4..).zip([1_000_000, 1_000_099, 1_000_050, 1_000_000]) {
+                add_order(&mut s, id, side, price);
+            }
+            check(&s.bytes, Burst::new());
         }
     }
 
