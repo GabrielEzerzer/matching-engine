@@ -99,6 +99,15 @@ A change whose gain depends on memory layout or on how two parts work together i
 
 A change that wins on its part still has to hold up end to end. `bench --window HH:MM:SS-HH:MM:SS` times only the messages in that part of the day: it first replays everything before the window untimed, so the books are in their real state when timing starts, and stops at the first message at or after the end. With a window, `--limit` counts timed messages, and `messages` and `book_messages` count only the window. `compare.sh -w WINDOW` passes the option through.
 
+## The burst engine
+
+`bench --engine burst` (`bench.sh -e burst`, `compare.sh -e burst`) times `Burst`, which takes many messages per call, so one figure per message no longer describes it. The throughput pass times each chunk's `run` call. The latency pass runs twice and reports two distributions:
+
+- `alone_*`: each frame is passed to `run` on its own and the call is timed, as with the single engine.
+- `backlog_*`: each chunk is passed to `run` in one call. The time of each sink call (a group: the records of the messages it carries) is read with the TSC, and each message gets the time from the sink call four groups earlier (or the start of the call) to the sink call of its own group. Messages with no events belong to the next group. This is the delay a message sees when it arrives while four groups are still in progress.
+
+Both carry the `all` and `book` scopes and the same statistics (`backlog_all_p50_ns`, `alone_book_p99_ns`, ...). `lookahead_groups` is 4, `backlog_groups` counts the sink calls, and `alone_wall_s`, `backlog_wall_s` and their sum `latency_wall_s` give each pass's wall time. Both engines report `vmhwm_kib`, the peak resident memory of the run. With `compare.sh -e burst` the latency statistics to declare are the `alone_` and `backlog_` ones.
+
 ```sh
 scripts/compare.sh -w 09:30:00-10:00:00 -n 10 -s book_mean_ns ~/bench-bins/BASE/bench ~/bench-bins/CAND/bench > guard.jsonl
 ```
