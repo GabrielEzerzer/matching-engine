@@ -299,6 +299,7 @@ fn decode_frame(data: &[u8], offset: usize) -> Result<Message, ItchError> {
 #[cfg(test)]
 mod tests {
     use super::Burst;
+    use super::ladder::off_slot;
     use crate::itch::Frames;
     use crate::replay::Replay;
 
@@ -393,42 +394,103 @@ mod tests {
         s.bytes
     }
 
+    fn colliding_prices(book_side: u32, pairs: usize) -> Vec<u32> {
+        let same_slot = |a, b| off_slot(book_side, a) == off_slot(book_side, b);
+        let apart = (1..80_000_000)
+            .find(|d| (1..=20).all(|price| same_slot(price * 100, price * 100 + d)))
+            .expect("some distance keeps the slot");
+        (1..=pairs as u32)
+            .flat_map(|n| [n * 100, n * 100 + apart])
+            .collect()
+    }
+
+    fn colliding_stream(seed: u64, messages: u64) -> Vec<u8> {
+        let mut s = Stream {
+            bytes: Vec::new(),
+            seed,
+        };
+        let prices = colliding_prices(2, 4);
+        let mut ids = Vec::new();
+        let mut add = |s: &mut Stream, id: u64, price: u32| {
+            let fields: [&[u8]; 5] = [
+                &id.to_be_bytes(),
+                b"B",
+                &100u32.to_be_bytes(),
+                b"TEST    ",
+                &price.to_be_bytes(),
+            ];
+            s.frame(b'A', 1, &fields);
+        };
+        add(&mut s, 1, 900_000_000);
+        for id in 2..messages {
+            if s.next(5) < 3 {
+                let price = prices[s.next(prices.len() as u64) as usize];
+                add(&mut s, id, price);
+                ids.push(id);
+            } else if !ids.is_empty() {
+                let at = s.next(ids.len() as u64) as usize;
+                let gone = ids.swap_remove(at);
+                s.frame(b'D', 1, &[&gone.to_be_bytes()]);
+            }
+            if id == messages / 2 {
+                s.frame(b'D', 1, &[&1u64.to_be_bytes()]);
+            }
+        }
+        s.bytes
+    }
+
+    #[test]
+    fn colliding_levels_off_the_window_give_the_results_of_replay() {
+        for seed in [3, 5, 9] {
+            check(&colliding_stream(seed, 4_000), Burst::new());
+        }
+    }
+
     #[test]
     fn full_tables_give_the_results_of_replay() {
         for (seed, entries, extra_levels) in [(7, 64, 0), (11, 256, 8), (13, 1 << 12, 64)] {
-            let data = stream(seed, 6_000);
-            let mut burst = Burst::with_limits(entries, extra_levels);
-            let mut records = Vec::new();
-            let used = burst
-                .run(&data, |batch| records.extend_from_slice(batch))
-                .expect("the stream is valid");
-            assert_eq!(used, data.len());
-            let mut replay = Replay::new();
-            let mut want = Vec::new();
-            for (index, frame) in Frames::new(&data).enumerate() {
-                let msg = frame.expect("the stream is valid");
-                let applied = replay.apply(&msg).expect("the stream is valid");
-                want.extend(
-                    applied
-                        .events
-                        .iter()
-                        .map(|&e| (index as u32, applied.locate, e)),
-                );
-            }
-            let got: Vec<_> = records
-                .iter()
-                .map(|r| (r.message(), r.locate(), r.event()))
-                .collect();
-            assert_eq!(got, want, "seed {seed}");
-            assert_eq!(
-                format!("{:?}", burst.stats()),
-                format!("{:?}", replay.stats())
+            check(
+                &stream(seed, 6_000),
+                Burst::with_limits(entries, extra_levels),
             );
-            for locate in [1, 2, 3, 20_000] {
-                let book = replay.book(locate).expect("the locate received commands");
-                assert_eq!(burst.snapshot(locate), book.snapshot(), "locate {locate}");
-            }
-            burst.check_invariants().expect("the tables are consistent");
         }
+    }
+
+    fn check(data: &[u8], mut burst: Burst) {
+        let mut records = Vec::new();
+        let used = burst
+            .run(data, |batch| records.extend_from_slice(batch))
+            .expect("the stream is valid");
+        assert_eq!(used, data.len());
+        let mut replay = Replay::new();
+        let mut want = Vec::new();
+        for (index, frame) in Frames::new(data).enumerate() {
+            let msg = frame.expect("the stream is valid");
+            let applied = replay.apply(&msg).expect("the stream is valid");
+            want.extend(
+                applied
+                    .events
+                    .iter()
+                    .map(|&e| (index as u32, applied.locate, e)),
+            );
+        }
+        let got: Vec<_> = records
+            .iter()
+            .map(|r| (r.message(), r.locate(), r.event()))
+            .collect();
+        assert_eq!(got, want);
+        assert_eq!(
+            format!("{:?}", burst.stats()),
+            format!("{:?}", replay.stats())
+        );
+        for locate in [1, 2, 3, 20_000] {
+            let book = replay.book(locate).map(|book| book.snapshot());
+            assert_eq!(
+                burst.snapshot(locate),
+                book.unwrap_or_default(),
+                "locate {locate}"
+            );
+        }
+        burst.check_invariants().expect("the tables are consistent");
     }
 }

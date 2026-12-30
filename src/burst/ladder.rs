@@ -93,7 +93,7 @@ pub(super) fn rung(book_side: u32, tick: u32) -> usize {
 }
 
 #[inline(always)]
-fn off_slot(book_side: u32, price: u32) -> u32 {
+pub(super) fn off_slot(book_side: u32, price: u32) -> u32 {
     let spread =
         (price.wrapping_mul(0x9E37_79B1) >> 10).wrapping_add(book_side.wrapping_mul(0x2_4F35));
     RUNGS as u32 + (spread & (OFF_SLOTS as u32 - 1))

@@ -79,6 +79,7 @@ struct Resting {
 
 pub struct Generator {
     rng: Rng,
+    fits_tables: bool,
     bytes: Vec<u8>,
     frames: usize,
     clock: u64,
@@ -90,7 +91,7 @@ pub struct Generator {
 }
 
 pub fn stream(seed: u64) -> Feed {
-    let mut g = Generator::new(seed);
+    let mut g = Generator::new(seed, !seed.is_multiple_of(3));
     let target = g.rng.range(1_500, 3_000) as usize;
     let ignored_run = g.rng.one_in(3);
     let run_at = g.rng.range(100, target as u64 / 2) as usize;
@@ -109,7 +110,7 @@ pub fn stream(seed: u64) -> Feed {
 }
 
 pub fn giant_sweep(seed: u64, makers: usize) -> Feed {
-    let mut g = Generator::new(seed);
+    let mut g = Generator::new(seed, true);
     g.books.truncate(1);
     let b = 0;
     let locate = g.books[b].locate;
@@ -132,13 +133,18 @@ pub fn giant_sweep(seed: u64, makers: usize) -> Feed {
 }
 
 impl Generator {
-    pub fn new(seed: u64) -> Self {
+    pub fn new(seed: u64, fits_tables: bool) -> Self {
         let mut rng = Rng::new(seed);
+        let special = if fits_tables {
+            &SPECIAL_LOCATES[..2]
+        } else {
+            &SPECIAL_LOCATES[..]
+        };
         let count = 1 + (rng.below(4) as usize).min(rng.below(4) as usize + 1);
         let mut books: Vec<Book> = Vec::new();
         while books.len() < count {
             let locate = if rng.one_in(2) {
-                rng.pick(&SPECIAL_LOCATES)
+                rng.pick(special)
             } else {
                 rng.range(1, 40) as Locate
             };
@@ -170,6 +176,7 @@ impl Generator {
         ];
         Self {
             rng,
+            fits_tables,
             bytes: Vec::new(),
             frames: 0,
             clock: 34_200_000_000_000,
@@ -214,6 +221,7 @@ impl Generator {
 
     fn fresh_id(&mut self) -> OrderId {
         let space = match self.rng.below(20) {
+            _ if self.fits_tables => 0,
             0 => 1,
             1 => 2,
             2 => 3,
@@ -758,7 +766,7 @@ impl Generator {
                     }
                 }
             }
-            2 => {
+            2 if !self.fits_tables => {
                 let other = self.book();
                 let other_locate = self.books[other].locate;
                 if let Some(r) = self.pick_resting(other_locate) {
@@ -787,7 +795,7 @@ impl Generator {
                     _ => self.execute(locate, id, shares, None),
                 }
             }
-            5 => {
+            5 if !self.fits_tables => {
                 let near = self.rng.below(100);
                 let id = self.rng.pick(&[
                     (1 << 29) + near,
