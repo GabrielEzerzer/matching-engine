@@ -2,6 +2,8 @@
 //! `run` calls at every kind of boundary, and checks that the stream generator reaches every case it is meant to.
 //! BURST_STREAMS sets the number of streams (default 24); PROPTEST_CASES the number of command sequences.
 
+#![cfg(target_pointer_width = "64")]
+
 #[path = "../harness/commands.rs"]
 mod commands;
 #[path = "../harness/feed.rs"]

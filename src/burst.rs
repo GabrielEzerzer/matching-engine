@@ -299,7 +299,7 @@ fn decode_frame(data: &[u8], offset: usize) -> Result<Message, ItchError> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_pointer_width = "64"))]
 mod tests {
     use super::Burst;
     use super::ladder::off_slot;

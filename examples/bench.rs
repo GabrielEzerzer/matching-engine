@@ -756,31 +756,27 @@ fn throughput_pass(args: &Args) -> Result<Throughput, String> {
             break;
         }
         let eof = reader.eof();
-        let mut frames = Frames::new(reader.data());
-        let mut done = false;
+        let left = limit - (replay.stats().messages - warm.messages);
         let t0 = Instant::now();
+        let r = range(reader.data(), left, end);
+        let mut frames = Frames::new(&reader.data()[..r.bytes]);
         for item in frames.by_ref() {
             let msg = match item {
                 Ok(msg) => msg,
                 Err(ItchError::Truncated { .. }) if !eof => break,
                 Err(e) => return Err(e.to_string()),
             };
-            if msg.header().timestamp >= end {
-                done = true;
-                break;
-            }
             let applied = replay.apply(&msg).map_err(|e| e.to_string())?;
             read_events(applied.events.iter().copied());
-            if replay.stats().messages - warm.messages >= limit {
-                done = true;
-                break;
-            }
         }
         busy += t0.elapsed();
         let used = frames.offset();
         reader.consume(used);
-        if done {
+        if r.stop {
             break;
+        }
+        if used == 0 {
+            return Err(TRUNCATED.into());
         }
     }
     Ok(Throughput {
@@ -842,9 +838,9 @@ fn latency_pass(args: &Args) -> Result<Latency, String> {
                 break;
             }
             let applied = replay.apply(&msg).map_err(|e| e.to_string())?;
-            let is_book = applied.command.is_some();
             read_events(applied.events.iter().copied());
             let t1 = tsc::stop();
+            let is_book = applied.command.is_some();
             let ticks = t1.wrapping_sub(t0);
             let stored = if ticks > u64::from(TICK_MASK) {
                 saturated += 1;
