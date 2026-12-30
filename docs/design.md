@@ -30,3 +30,14 @@ The work ran in three initial stages followed by an end-to-end optimisation pass
 
 Built with AI coding agents under the author's direction. Every pull request that changed code was reviewed before it merged by a separate review agent with a fresh context, and most also by a second model (GPT); each pull request's description records its reviews. Documentation-only changes were merged without review.
 
+
+## The burst engine
+
+`src/burst.rs` and `src/burst/` replay a slice of the stream through every book at once with the results of `Replay`, about four times as fast. The day's message mix makes this possible: almost every message is an add that rests without trading, a cancel, or a replace, and each of those touches one price level and one queue entry.
+
+- Messages are decoded in groups of 32 (`group`). Each group passes through four stages before it executes; while it waits, the stages prefetch the cache lines it will touch (`warm`): the queue entries of the orders it removes, the price levels its adds land on, and the queue tails. By the time a group executes, its memory is in cache.
+- A book's levels sit in a window of 1,024 consecutive prices per side, indexed directly by price (`ladder`). A price outside the window gets a slot from a hashed table. An order is its entry in its level's append-only queue; a removed order leaves an empty entry that is skipped and reclaimed later.
+- Within a group, the fast path (`fast`) runs all adds and then all removals, each producing exactly one event. An add that could trade, lands on a level that does not exist yet, or anything else the fast path cannot prove refuses; the group is cut there, the adds after the cut are undone, and the refused message runs alone on the exact path (`matching`), which matches like `OrderBook` and produces every event. Executions, trading actions and directory messages always take the exact path.
+- The exact path decodes with `itch::decode` and applies the same `Ledger` as `Replay`, so counters, aggressor ids and errors share one implementation with the replay driver.
+- Books the tables cannot represent move to an `OrderBook` and stay there.
+- The prefetch is the crate's only unsafe code, in `src/prefetch.rs`; every other module forbids unsafe code.
