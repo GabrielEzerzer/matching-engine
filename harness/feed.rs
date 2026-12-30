@@ -989,7 +989,9 @@ impl Generator {
                 let mut m = self.header(b'A', locate);
                 m.extend_from_slice(&self.fresh_id().to_be_bytes());
                 m.push(b'X');
-                m.resize(36, 0);
+                m.extend_from_slice(&100u32.to_be_bytes());
+                m.extend_from_slice(b"TEST    ");
+                m.extend_from_slice(&1_000u32.to_be_bytes());
                 m
             }
             Malformed::BadPrintable => {
