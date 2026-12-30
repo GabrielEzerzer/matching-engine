@@ -1,5 +1,5 @@
-//! The burst engine: replays whole slices of an ITCH 5.0 stream through every book at once, with the results of `Replay`.
-//! Groups of messages run their adds and cancels on a fast path; a message the fast path refuses runs alone on the exact path.
+//! The burst engine: replays slices of an ITCH 5.0 stream through every book at once, with the results of `Replay`.
+//! Groups of messages run adds and cancels on a fast path; a message it refuses runs alone on the exact path.
 
 mod fast;
 mod group;

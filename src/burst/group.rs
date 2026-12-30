@@ -1,4 +1,4 @@
-//! A group of up to 32 commands decoded from consecutive whole frames, listed by sort: adds, outs and exact-path messages.
+//! Up to 32 commands decoded from consecutive whole frames, listed by sort: adds, outs and exact-path messages.
 //! A replace is an out that names the new id, then an add marked PAIR. Decoding prefetches each command's id and book.
 
 use super::ladder::{IDS, Ladder};

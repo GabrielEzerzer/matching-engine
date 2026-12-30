@@ -1,5 +1,5 @@
-//! Every table book's price levels and order queues: per side, a window of levels indexed by tick, and levels off the window.
-//! An order is its entry in its level's append-only queue; a cancel only zeroes the entry, and queues are cleaned up lazily.
+//! Price levels and order queues of every table book: a window of levels by tick per side, and levels off the window.
+//! An order is its entry in its level's append-only queue; a cancel zeroes the entry, and queues are cleaned up lazily.
 
 use std::collections::HashMap;
 

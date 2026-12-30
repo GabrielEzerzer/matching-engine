@@ -1,4 +1,4 @@
-//! The fast path: an add that rests at a level the ladder already has and cannot trade, and a cancel or a replace's cancel.
+//! The fast path: an add that rests at a known level and cannot trade, a cancel, and a replace's cancel.
 //! Each either completes with exactly one event or changes nothing and refuses, sending its message to the exact path.
 
 use super::BATCH;

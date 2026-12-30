@@ -1,4 +1,4 @@
-//! Moves the three groups behind the newest one each a dependent memory step closer to the cache, so execution rarely waits.
+//! Moves the three groups behind the newest each one dependent memory step closer to the cache.
 //! Warming only prefetches, or gives an unused level the price an add will need: execution reads all state afresh.
 
 use super::STAGES;
