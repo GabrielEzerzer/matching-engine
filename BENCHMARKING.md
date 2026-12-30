@@ -99,6 +99,16 @@ A change whose gain depends on memory layout or on how two parts work together i
 
 A change that wins on its part still has to hold up end to end. `bench --window HH:MM:SS-HH:MM:SS` times only the messages in that part of the day: it first replays everything before the window untimed, so the books are in their real state when timing starts, and stops at the first message at or after the end. With a window, `--limit` counts timed messages, and `messages` and `book_messages` count only the window. `compare.sh -w WINDOW` passes the option through.
 
+## The burst engine
+
+`bench --engine burst` (`bench.sh -e burst`, `compare.sh -e burst`) times `Burst`, which takes many messages per call, so one figure per message no longer describes it. The timed regions match the ones used for `Replay`:
+
+- Throughput: the timer covers everything from the raw bytes of a chunk to the last event, so finding frames, decoding and matching are all inside it. Both engines hand every event to the benchmark as an `Event`, and it reads each one the same way. `Burst` produces 32-byte `Record`s, so its figure includes turning each into an `Event`, which branches on the kind of event. A second pass reads the records without converting them and is reported as `throughput_as_records_msgs_per_s`; `Replay` has no counterpart to it. With `--window` or `--limit`, finding where the range ends is inside the timer too, by the same code for both engines.
+- `alone_*`: each frame is passed to `run` on its own. The time starts before the frame's end is found and stops after its events are read, as for `Replay`.
+- `backlog_*`: each chunk is passed to `run` in one call, and the TSC is read at every sink call. The figures exist only for `Burst`; do not set them against a latency of `Replay`. A message's figure is an upper bound on the time from the start of its decoding to the delivery of its events, as seen by the clock inside `run`. It ends at the first sink call that carries an event of that message or a later one, or at the end of the call. At most 128 book messages (4 groups of 32) are in progress at once, so decoding of a message cannot start before the book message 128 places earlier has been delivered: the figure starts at the last sink call known to be no later than that delivery, or at the start of the call. It says nothing about the time a message waits before its decoding starts, and it is very loose for messages that produce no events, so read the `book` scope. A figure above 2^31 − 1 ticks (about 0.9 s at 2.3 GHz) is stored as 2^31 − 1 and counted in `latency_saturated`, so the bound holds for a run only when that count is 0. With `--window` or `--limit`, the end of the range is found before the clock starts.
+
+Both distributions carry the `all` and `book` scopes and the same statistics (`backlog_all_p50_ns`, `alone_book_p99_ns`, ...). `backlog_in_flight` is the 128, `backlog_calls` counts the sink calls, and `alone_wall_s`, `backlog_wall_s` and their sum `latency_wall_s` give each pass's wall time. Both engines report `vmhwm_kib`, the peak resident memory of the run. With `compare.sh -e burst` the latency statistics to declare are the `alone_` and `backlog_` ones.
+
 ```sh
 scripts/compare.sh -w 09:30:00-10:00:00 -n 10 -s book_mean_ns ~/bench-bins/BASE/bench ~/bench-bins/CAND/bench > guard.jsonl
 ```

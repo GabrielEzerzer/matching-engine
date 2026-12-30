@@ -1,7 +1,7 @@
 //! Replays an ITCH 5.0 stream through one order book per stock locate.
 
 use crate::itch::{Locate, Message, Symbol};
-use crate::{Command, Event, OrderBook, OrderId, RejectReason, Side};
+use crate::{Command, Event, OrderBook, OrderId, OrderInfo, Price, RejectReason, Side};
 
 pub const TAKER_ID_BASE: OrderId = 1 << 63;
 
@@ -145,15 +145,43 @@ pub struct Applied<'a> {
     pub events: &'a [Event],
 }
 
+pub(crate) trait ReplayBook {
+    fn order(&mut self, id: OrderId) -> Option<OrderInfo>;
+    fn front_order(&mut self, side: Side) -> Option<OrderId>;
+    fn best_price(&mut self, side: Side) -> Option<Price>;
+    fn apply(&mut self, command: Command, events: &mut Vec<Event>);
+}
+
+impl ReplayBook for &mut OrderBook {
+    #[inline(always)]
+    fn order(&mut self, id: OrderId) -> Option<OrderInfo> {
+        OrderBook::order(self, id)
+    }
+
+    #[inline(always)]
+    fn front_order(&mut self, side: Side) -> Option<OrderId> {
+        OrderBook::front_order(self, side)
+    }
+
+    #[inline(always)]
+    fn best_price(&mut self, side: Side) -> Option<Price> {
+        match side {
+            Side::Buy => self.best_bid(),
+            Side::Sell => self.best_ask(),
+        }
+    }
+
+    #[inline(always)]
+    fn apply(&mut self, command: Command, events: &mut Vec<Event>) {
+        OrderBook::apply(self, command, events);
+    }
+}
+
 #[derive(Debug)]
 pub struct Replay {
     books: Vec<OrderBook>,
-    symbols: Vec<Option<Symbol>>,
-    trading_states: Vec<u8>,
-    diverged: Vec<bool>,
     events: Vec<Event>,
-    next_taker: OrderId,
-    stats: Stats,
+    ledger: Ledger,
 }
 
 impl Default for Replay {
@@ -166,35 +194,25 @@ impl Replay {
     pub fn new() -> Self {
         Self {
             books: Vec::new(),
-            symbols: Vec::new(),
-            trading_states: Vec::new(),
-            diverged: Vec::new(),
             events: Vec::new(),
-            next_taker: TAKER_ID_BASE,
-            stats: Stats::default(),
+            ledger: Ledger::new(),
         }
     }
 
     pub fn stats(&self) -> &Stats {
-        &self.stats
+        &self.ledger.stats
     }
 
     pub fn symbol(&self, locate: Locate) -> Option<Symbol> {
-        self.symbols.get(usize::from(locate)).copied().flatten()
+        self.ledger.symbol(locate)
     }
 
     pub fn trading_state(&self, locate: Locate) -> Option<u8> {
-        match self.trading_states.get(usize::from(locate)) {
-            Some(&state) if state != 0 => Some(state),
-            _ => None,
-        }
+        self.ledger.trading_state(locate)
     }
 
     pub fn diverged(&self, locate: Locate) -> bool {
-        self.diverged
-            .get(usize::from(locate))
-            .copied()
-            .unwrap_or(false)
+        self.ledger.diverged(locate)
     }
 
     pub fn book(&self, locate: Locate) -> Option<&OrderBook> {
@@ -213,10 +231,68 @@ impl Replay {
     #[inline(always)]
     pub fn apply(&mut self, msg: &Message) -> Result<Applied<'_>, ReplayError> {
         let locate = msg.header().locate;
-        self.stats.messages += 1;
         self.events.clear();
+        let books = &mut self.books;
+        let command = self
+            .ledger
+            .apply(msg, &mut self.events, || book_at(books, locate))?;
+        Ok(Applied {
+            locate,
+            command,
+            events: &self.events,
+        })
+    }
+}
 
-        let (command, kind) = match *msg {
+#[derive(Debug)]
+pub(crate) struct Ledger {
+    pub(crate) stats: Stats,
+    symbols: Vec<Option<Symbol>>,
+    trading_states: Vec<u8>,
+    diverged: Vec<bool>,
+    next_taker: OrderId,
+}
+
+impl Ledger {
+    pub(crate) fn new() -> Self {
+        Self {
+            stats: Stats::default(),
+            symbols: Vec::new(),
+            trading_states: Vec::new(),
+            diverged: Vec::new(),
+            next_taker: TAKER_ID_BASE,
+        }
+    }
+
+    pub(crate) fn symbol(&self, locate: Locate) -> Option<Symbol> {
+        self.symbols.get(usize::from(locate)).copied().flatten()
+    }
+
+    pub(crate) fn trading_state(&self, locate: Locate) -> Option<u8> {
+        match self.trading_states.get(usize::from(locate)) {
+            Some(&state) if state != 0 => Some(state),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn diverged(&self, locate: Locate) -> bool {
+        self.diverged
+            .get(usize::from(locate))
+            .copied()
+            .unwrap_or(false)
+    }
+
+    #[inline(always)]
+    pub(crate) fn apply<B: ReplayBook>(
+        &mut self,
+        msg: &Message,
+        events: &mut Vec<Event>,
+        book: impl FnOnce() -> B,
+    ) -> Result<Option<Command>, ReplayError> {
+        let locate = msg.header().locate;
+        self.stats.messages += 1;
+
+        let (mut book, command, kind) = match *msg {
             Message::AddOrder {
                 reference,
                 buy,
@@ -235,11 +311,15 @@ impl Replay {
                     price,
                     qty: shares,
                 };
-                (cmd, CommandKind::Add)
+                (book(), cmd, CommandKind::Add)
             }
             Message::OrderDelete { reference, .. } => {
                 self.stats.by_type[usize::from(b'D')] += 1;
-                (Command::Cancel { id: reference }, CommandKind::Delete)
+                (
+                    book(),
+                    Command::Cancel { id: reference },
+                    CommandKind::Delete,
+                )
             }
             Message::OrderReplace {
                 original_reference,
@@ -256,7 +336,7 @@ impl Replay {
                     price,
                     qty: shares,
                 };
-                (cmd, CommandKind::Replace)
+                (book(), cmd, CommandKind::Replace)
             }
             Message::OrderExecuted {
                 reference,
@@ -266,12 +346,14 @@ impl Replay {
             } => {
                 let kind_byte = if with_price.is_some() { b'C' } else { b'E' };
                 self.stats.by_type[usize::from(kind_byte)] += 1;
-                self.execution(
-                    locate,
+                let mut book = book();
+                let (cmd, kind) = self.execution(
+                    &mut book,
                     reference,
                     executed_shares,
                     with_price.map(|p| p.price),
-                )
+                );
+                (book, cmd, kind)
             }
             Message::OrderCancel {
                 reference,
@@ -279,50 +361,48 @@ impl Replay {
                 ..
             } => {
                 self.stats.by_type[usize::from(b'X')] += 1;
-                (
-                    Command::Reduce {
-                        id: reference,
-                        by: cancelled_shares,
-                    },
-                    CommandKind::PartialCancel,
-                )
+                let cmd = Command::Reduce {
+                    id: reference,
+                    by: cancelled_shares,
+                };
+                (book(), cmd, CommandKind::PartialCancel)
             }
             Message::Other { kind, .. } => {
                 self.stats.by_type[usize::from(kind)] += 1;
-                return Ok(self.applied(locate, None));
+                return Ok(None);
             }
             Message::StockDirectory { stock, .. } => {
                 self.record_stock_directory(locate, stock);
-                return Ok(self.applied(locate, None));
+                return Ok(None);
             }
             Message::StockTradingAction { state, .. } => {
                 self.record_trading_action(locate, state);
-                return Ok(self.applied(locate, None));
+                return Ok(None);
             }
             Message::SystemEvent { .. } => {
                 self.stats.by_type[usize::from(b'S')] += 1;
-                return Ok(self.applied(locate, None));
+                return Ok(None);
             }
         };
 
-        book_at(&mut self.books, locate).apply(command, &mut self.events);
+        book.apply(command, events);
         self.stats.book_messages += 1;
-        let event_count = self.events.len();
+        let event_count = events.len();
         self.stats.events += event_count as u64;
         if event_count == 1 {
-            if let Event::Rejected { reason, .. } = self.events[0] {
+            if let Event::Rejected { reason, .. } = events[0] {
                 self.record_rejection(locate, kind, reason);
             }
             if kind == CommandKind::ExecutionAggressor {
                 let Message::OrderExecuted { reference, .. } = *msg else {
                     unreachable!("only executions become aggressors");
                 };
-                self.check_aggressor(locate, command, reference)?;
+                self.check_aggressor(locate, command, reference, events)?;
             }
         } else {
-            self.finish_multi_event(locate, kind, command, msg)?;
+            self.finish_multi_event(locate, kind, command, msg, events)?;
         }
-        Ok(self.applied(locate, Some(command)))
+        Ok(Some(command))
     }
 
     #[cold]
@@ -346,14 +426,14 @@ impl Replay {
         kind: CommandKind,
         command: Command,
         msg: &Message,
+        events: &[Event],
     ) -> Result<(), ReplayError> {
-        let trades = self
-            .events
+        let trades = events
             .iter()
             .filter(|e| matches!(e, Event::Trade { .. }))
             .count() as u64;
         self.stats.trades += trades;
-        if let Some(Event::Rejected { reason, .. }) = self.events.first() {
+        if let Some(Event::Rejected { reason, .. }) = events.first() {
             self.record_rejection(locate, kind, *reason);
         }
         match kind {
@@ -364,7 +444,7 @@ impl Replay {
                 let Message::OrderExecuted { reference, .. } = *msg else {
                     unreachable!("only executions become aggressors");
                 };
-                self.check_aggressor(locate, command, reference)?;
+                self.check_aggressor(locate, command, reference, events)?;
             }
             _ => {}
         }
@@ -398,18 +478,10 @@ impl Replay {
         *slot(&mut self.diverged, locate) = true;
     }
 
-    fn applied(&self, locate: Locate, command: Option<Command>) -> Applied<'_> {
-        Applied {
-            locate,
-            command,
-            events: &self.events,
-        }
-    }
-
     #[inline(never)]
-    fn execution(
+    fn execution<B: ReplayBook>(
         &mut self,
-        locate: Locate,
+        book: &mut B,
         reference: OrderId,
         shares: u32,
         c_price: Option<u32>,
@@ -418,7 +490,6 @@ impl Replay {
             id: reference,
             by: shares,
         };
-        let book = book_at(&mut self.books, locate);
         let Some(order) = book.order(reference) else {
             self.stats.exec_fallback_unknown += 1;
             return (fallback, CommandKind::ExecutionFallback);
@@ -435,11 +506,7 @@ impl Replay {
             return (fallback, CommandKind::ExecutionFallback);
         }
         if book.front_order(order.side) != Some(reference) {
-            let best = match order.side {
-                Side::Buy => book.best_bid(),
-                Side::Sell => book.best_ask(),
-            };
-            if best == Some(order.price) {
+            if book.best_price(order.side) == Some(order.price) {
                 self.stats.exec_fallback_behind_at_best += 1;
             } else {
                 self.stats.exec_fallback_not_best_price += 1;
@@ -467,6 +534,7 @@ impl Replay {
         locate: Locate,
         command: Command,
         named: OrderId,
+        events: &[Event],
     ) -> Result<(), ReplayError> {
         let Command::Limit {
             id: taker,
@@ -477,7 +545,7 @@ impl Replay {
         else {
             unreachable!("aggressors are limit orders");
         };
-        let ok = match self.events.as_slice() {
+        let ok = match events {
             [
                 Event::Accepted { id: a },
                 Event::Trade {
@@ -510,7 +578,7 @@ impl Replay {
             Err(ReplayError::AggressorMismatch {
                 locate,
                 reference: named,
-                events: self.events.clone(),
+                events: events.to_vec(),
             })
         }
     }

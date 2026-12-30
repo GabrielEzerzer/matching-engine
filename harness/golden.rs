@@ -2,9 +2,12 @@
 //! The byte encoding is specified in docs/replay.md under "Checking the golden hash".
 //! `with_period` lets tests reach the periodic checkpoints in a few messages; the golden value always uses `PERIOD`.
 
+use std::collections::BTreeSet;
+
+use matching_engine::burst::Burst;
 use matching_engine::itch::{Locate, Message};
 use matching_engine::replay::Replay;
-use matching_engine::{Event, OrderBook, RejectReason};
+use matching_engine::{Event, RejectReason, Snapshot};
 use sha2::{Digest, Sha256};
 
 pub const DOMAIN: &[u8] = b"matching-engine/replay-hash/v2\n";
@@ -12,6 +15,43 @@ pub const DOMAIN: &[u8] = b"matching-engine/replay-hash/v2\n";
 pub const PERIOD: u64 = 1 << 20;
 
 const FLUSH_AT: usize = 1 << 16;
+
+pub trait BookState {
+    fn messages(&self) -> u64;
+    fn books_with_orders(&self) -> Vec<(Locate, Snapshot)>;
+}
+
+impl BookState for Replay {
+    fn messages(&self) -> u64 {
+        self.stats().messages
+    }
+
+    fn books_with_orders(&self) -> Vec<(Locate, Snapshot)> {
+        self.books()
+            .filter(|(_, b)| b.best_bid().is_some() || b.best_ask().is_some())
+            .map(|(l, b)| (l, b.snapshot()))
+            .collect()
+    }
+}
+
+pub struct BurstState<'a> {
+    pub burst: &'a Burst,
+    pub locates: &'a BTreeSet<Locate>,
+}
+
+impl BookState for BurstState<'_> {
+    fn messages(&self) -> u64 {
+        self.burst.stats().messages
+    }
+
+    fn books_with_orders(&self) -> Vec<(Locate, Snapshot)> {
+        self.locates
+            .iter()
+            .map(|&l| (l, self.burst.snapshot(l)))
+            .filter(|(_, s)| !s.bids.is_empty() || !s.asks.is_empty())
+            .collect()
+    }
+}
 
 pub struct ReplayHasher {
     sha: Sha256,
@@ -53,41 +93,46 @@ impl ReplayHasher {
         }
     }
 
-    pub fn after_message(&mut self, msg: &Message, replay: &Replay) {
-        if let Message::SystemEvent { event, .. } = *msg {
+    pub fn after_message(&mut self, msg: &Message, state: &impl BookState) {
+        let system_event = match *msg {
+            Message::SystemEvent { event, .. } => Some(event),
+            _ => None,
+        };
+        self.checkpoint(system_event, state);
+    }
+
+    pub fn checkpoint(&mut self, system_event: Option<u8>, state: &impl BookState) {
+        if let Some(event) = system_event {
             self.buf.push(0xF1);
             self.buf.push(event);
-            self.state(replay);
+            self.state(state);
         }
-        let position = replay.stats().messages;
+        let position = state.messages();
         if position.is_multiple_of(self.period) {
             self.buf.push(0xF2);
             self.buf.extend_from_slice(&position.to_le_bytes());
-            self.state(replay);
+            self.state(state);
         }
     }
 
-    pub fn finish(mut self, replay: &Replay) -> [u8; 32] {
+    pub fn finish(mut self, state: &impl BookState) -> [u8; 32] {
         self.buf.push(0xF0);
-        self.state(replay);
+        self.state(state);
         self.buf.push(0xFF);
-        self.buf
-            .extend_from_slice(&replay.stats().messages.to_le_bytes());
+        self.buf.extend_from_slice(&state.messages().to_le_bytes());
         self.buf.extend_from_slice(&self.events.to_le_bytes());
         self.flush();
         self.sha.finalize().into()
     }
 
-    fn state(&mut self, replay: &Replay) {
-        let nonempty = |book: &OrderBook| book.best_bid().is_some() || book.best_ask().is_some();
-        let books = replay.books().filter(|(_, b)| nonempty(b)).count();
-        self.buf.extend_from_slice(&count(books).to_le_bytes());
-        for (locate, book) in replay.books() {
-            if nonempty(book) {
-                encode_book(&mut self.buf, locate, book);
-                if self.buf.len() >= FLUSH_AT {
-                    self.flush();
-                }
+    fn state(&mut self, state: &impl BookState) {
+        let books = state.books_with_orders();
+        self.buf
+            .extend_from_slice(&count(books.len()).to_le_bytes());
+        for (locate, snapshot) in &books {
+            encode_book(&mut self.buf, *locate, snapshot);
+            if self.buf.len() >= FLUSH_AT {
+                self.flush();
             }
         }
     }
@@ -153,9 +198,8 @@ pub fn encode_event(out: &mut Vec<u8>, locate: Locate, event: &Event) {
     }
 }
 
-pub fn encode_book(out: &mut Vec<u8>, locate: Locate, book: &OrderBook) {
+pub fn encode_book(out: &mut Vec<u8>, locate: Locate, snapshot: &Snapshot) {
     out.extend_from_slice(&locate.to_le_bytes());
-    let snapshot = book.snapshot();
     for side in [&snapshot.bids, &snapshot.asks] {
         out.extend_from_slice(&count(side.len()).to_le_bytes());
         for level in side {

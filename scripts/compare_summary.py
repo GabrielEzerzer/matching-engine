@@ -9,6 +9,7 @@ import math
 import sys
 
 LATENCY = [f"{scope}_{q}_ns" for scope in ("all", "book") for q in ("mean", "p50", "p99", "p999")]
+BURST_LATENCY = [f"{dist}_{stat}" for dist in ("alone", "backlog") for stat in LATENCY]
 THROUGHPUT = "throughput_msgs_per_s"
 MICRO = ["ns_per_op_median", "ns_per_op_min"]
 MIN_PER_ORDER = 3
@@ -65,7 +66,8 @@ def same_binary(meta):
 def stats_of(meta):
     if meta.get("part"):
         return MICRO
-    return LATENCY + ([THROUGHPUT] if meta.get("throughput_pass") else [])
+    latency = BURST_LATENCY if meta.get("engine") == "burst" else LATENCY
+    return latency + ([THROUGHPUT] if meta.get("throughput_pass") else [])
 
 
 def baseline_first(runs, p):
@@ -118,7 +120,7 @@ def floors(path, meta, stats):
     fmeta, fruns, fpairs = load(path)
     if not same_binary(fmeta):
         die(f"{path} is not an A/A comparison (the same binary twice, by SHA-256)")
-    for key in ("file", "limit", "cpu", "throughput_pass", "window", "part"):
+    for key in ("file", "limit", "cpu", "throughput_pass", "window", "part", "engine"):
         if fmeta.get(key) != meta.get(key):
             die(f"{path} was measured with {key} {fmeta.get(key)}, this comparison has {meta.get(key)}")
     out = {}
@@ -200,6 +202,9 @@ def main(argv=None):
             if len(values) != 1:
                 die(f"the runs report different {what}: {' '.join(sorted(values))}")
         wall, cols = "timed_s", ["ns_per_op_median", "ns_per_op_min", "spread_pct", "allocs_per_op"]
+    elif meta.get("engine") == "burst":
+        wall, cols = "latency_wall_s", ["alone_book_p50_ns", "alone_book_p99_ns", "backlog_book_p50_ns",
+                                        "backlog_book_p99_ns"]
     else:
         wall, cols = "latency_wall_s", ["all_p50_ns", "book_p50_ns", "book_p99_ns", "book_mean_ns"]
     print(f"\n{'pair':<4} {'pos':<3} {'role':<9} {'ctl_ms_0':>10} {'ctl_ms_1':>10} {'wall_s':>9}"
@@ -225,7 +230,7 @@ def main(argv=None):
     warnings = flagged(order, wall)
     summary = {"summary": True, "aa": aa, "flagged_runs": len(warnings), "pairs": len(pairs),
                "pairs_baseline_first": n1, "pairs_candidate_first": n2}
-    for k in ("cpu", "file", "limit", "throughput_pass", "window", "part", "baseline", "candidate",
+    for k in ("cpu", "file", "limit", "throughput_pass", "window", "part", "engine", "baseline", "candidate",
               "baseline_sha256", "candidate_sha256"):
         summary[k] = meta.get(k)
     summary["floor_source"] = "A/A file" if fl else "none"

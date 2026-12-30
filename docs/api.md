@@ -41,3 +41,16 @@ The replay driver (`replay`):
 - `rejections` is indexed by command kind (`CommandKind::ALL`) and reason (zero quantity, duplicate order id, unknown order, reduce too large); read it with `Stats::rejections_for`.
 - `books` returns every book up to the highest locate that has received a command, by ascending locate; locates that never received one have empty books.
 
+
+The burst engine (`burst`):
+
+- `Burst::run` replays a slice of whole ITCH frames and gives exactly the events, `Stats`, symbols, trading states, divergence flags and books that `Replay` gives for the same messages. It hands the events to the sink in batches of `Record`s, in stream order. A batch is never empty.
+- A `Record` is 32 bytes: `event()` is the event, `locate()` the book and `message()` the index, counted from 0 within the slice passed to this call, of the message that produced it. The index wraps at 2^32.
+- `run` returns the number of bytes it consumed. Only whole frames are consumed: a frame cut off at the end of the slice is left for the next call, so a chunked reader carries it over as with `Frames::offset`. Any slice is accepted, including an empty one.
+- A message that `Replay` would refuse ends the call with a `BurstError`: `offset` is the byte offset of its frame within the slice, and `cause` is the `ItchError` from `itch::decode` or `itch::split_frame` (`Cause::Frame`) or the `ReplayError` from the replay rules (`Cause::Replay`). Every message before it has been applied, counted and delivered to the sink, the bad message is counted as `Replay` counts it, and nothing after it is applied or counted. The engine stays usable: as with `Replay`, the caller decides whether to skip the bad frame and call `run` again on the rest.
+- `apply` sends one `Command` to a locate's book and appends its events, as `OrderBook::apply` does. It changes no counters.
+- `snapshot` returns a locate's book as `OrderBook::snapshot` would; a locate that never received a command has an empty snapshot.
+- Every book starts in fixed tables. A book whose orders the tables cannot hold (an order id at or above 2^29, an id already resting in another book, a locate at or above 2^14, or full tables) moves to an `OrderBook` for good; results do not change. `Burst::with_limits` (tests and the `internals` feature) builds an engine with small tables to exercise this.
+- `Burst::new` panics on 32-bit targets, which do not have the address space its tables reserve. `Replay` works on them.
+- The tables reserve about 5 GiB of address space and use memory only for the parts a stream touches: about 2.5 GB for a full Nasdaq day. A hostile stream can make them use all of it, even with few orders resting.
+- `check_invariants` returns an error when a resting order in the tables is not where the id index points or sits at a level of another book, side or price, an occupied level is not listed, a side's price bound is below its best price, a side's off-window levels are out of order without being marked so, or a book is crossed; books moved to an `OrderBook` must pass `OrderBook::check_invariants`.

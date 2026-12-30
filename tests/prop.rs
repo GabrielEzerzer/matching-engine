@@ -2,11 +2,14 @@
 //! emit the same events and hold the same orders after every command, with the book's invariants holding.
 //! Set PROPTEST_CASES to run more than DEFAULT_CASES.
 
+#[path = "../harness/commands.rs"]
+mod commands;
 #[path = "../harness/reference.rs"]
 mod reference;
 
 use std::collections::{HashMap, HashSet};
 
+use commands::commands;
 use matching_engine::{
     Command, Event, LevelDepth, OrderBook, OrderId, Price, Qty, RejectReason, Side, Snapshot,
 };
@@ -27,64 +30,6 @@ fn config() -> Config {
         failure_persistence: Some(Box::new(FileFailurePersistence::WithSource("regressions"))),
         ..Config::default()
     }
-}
-
-fn id() -> impl Strategy<Value = OrderId> {
-    prop_oneof![
-        24 => 1..=16u64,
-        2 => 1_000..=1_000_000u64,
-        1 => prop_oneof![Just(0u64), Just(u64::MAX)],
-    ]
-}
-
-fn qty() -> impl Strategy<Value = u32> {
-    prop_oneof![
-        2 => Just(0u32),
-        24 => 1..=10u32,
-        6 => 11..=60u32,
-        1 => prop_oneof![Just(u32::MAX - 1), Just(u32::MAX)],
-    ]
-}
-
-fn reduce_by() -> impl Strategy<Value = u32> {
-    prop_oneof![
-        1 => Just(0u32),
-        6 => 1..=3u32,
-        3 => 4..=12u32,
-    ]
-}
-
-fn price() -> impl Strategy<Value = u32> {
-    prop_oneof![
-        30 => 96..=104u32,
-        1 => prop_oneof![Just(0u32), Just(1), Just(u32::MAX - 1), Just(u32::MAX)],
-    ]
-}
-
-fn side() -> impl Strategy<Value = Side> {
-    prop_oneof![Just(Side::Buy), Just(Side::Sell)]
-}
-
-fn command() -> impl Strategy<Value = Command> {
-    prop_oneof![
-        10 => (id(), side(), price(), qty())
-            .prop_map(|(id, side, price, qty)| Command::Limit { id, side, price, qty }),
-        3 => (id(), side(), qty()).prop_map(|(id, side, qty)| Command::Market { id, side, qty }),
-        3 => id().prop_map(|id| Command::Cancel { id }),
-        3 => (id(), reduce_by()).prop_map(|(id, by)| Command::Reduce { id, by }),
-        3 => (id(), prop::option::weighted(0.7, id()), price(), qty()).prop_map(
-            |(id, new_id, price, qty)| Command::Replace {
-                id,
-                new_id: new_id.unwrap_or(id),
-                price,
-                qty,
-            }
-        ),
-    ]
-}
-
-fn commands() -> impl Strategy<Value = Vec<Command>> {
-    prop::collection::vec(command(), 1..200)
 }
 
 fn depth_from(snapshot: &Snapshot, side: Side) -> Vec<LevelDepth> {

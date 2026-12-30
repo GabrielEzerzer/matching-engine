@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Runs the latency/throughput benchmark N times pinned to one CPU and summarises the runs.
 #
-#   scripts/bench.sh [-n RUNS] [-c CPU] [-l LIMIT] [FILE]
+#   scripts/bench.sh [-n RUNS] [-c CPU] [-l LIMIT] [-e ENGINE] [FILE]
 #
 # RUNS defaults to 5, CPU to the last CPU (any otherwise quiet CPU will do), FILE to
 # $ITCH_DIR/12302019.NASDAQ_ITCH50 with ITCH_DIR defaulting to ${XDG_DATA_HOME:-$HOME/.local/share}/itch. LIMIT stops each pass
-# after that many messages (for quick checks; results of record use the whole day).
+# after that many messages (for quick checks; results of record use the whole day). ENGINE is
+# single (the default) or burst, passed to bench as --engine.
 #
 # stdout gets one JSON line per run as the benchmark prints it, then one summary JSON line with
 # "summary":true holding, for every numeric field, the median, min, max and spread
@@ -18,13 +19,15 @@ set -euo pipefail
 runs=5
 cpu=$(($(nproc) - 1))
 limit=""
-while getopts "n:c:l:h" opt; do
+engine=""
+while getopts "n:c:l:e:h" opt; do
     case "$opt" in
         n) runs="$OPTARG" ;;
         c) cpu="$OPTARG" ;;
         l) limit="$OPTARG" ;;
+        e) engine="$OPTARG" ;;
         h | *)
-            sed -n '2,15p' "$0"
+            sed -n '2,16p' "$0"
             exit 2
             ;;
     esac
@@ -53,14 +56,14 @@ fi
 cargo build --release --example bench >&2
 bin="${CARGO_TARGET_DIR:-$repo/target}/release/examples/bench"
 
-echo "bench.sh: commit $commit, cpu $cpu, $runs runs, file $file${limit:+, limit $limit}" >&2
+echo "bench.sh: commit $commit, cpu $cpu, $runs runs, file $file${limit:+, limit $limit}${engine:+, engine $engine}" >&2
 echo "bench.sh: kernel $(uname -r), load $(cut -d' ' -f1-3 /proc/loadavg)" >&2
 
 results="$(mktemp)"
 trap 'rm -f "$results"' EXIT
 for i in $(seq 1 "$runs"); do
     echo "bench.sh: run $i/$runs" >&2
-    taskset -c "$cpu" "$bin" --commit "$commit" ${limit:+--limit "$limit"} "$file" | tee -a "$results"
+    taskset -c "$cpu" "$bin" --commit "$commit" ${limit:+--limit "$limit"} ${engine:+--engine "$engine"} "$file" | tee -a "$results"
 done
 
 # Summary over the numeric fields. The benchmark's lines are flat JSON objects whose string

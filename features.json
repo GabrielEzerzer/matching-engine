@@ -46,12 +46,21 @@
       "test": "tests/replay.rs"
     },
     {
+      "name": "Burst replay engine",
+      "description": "Replay a slice of ITCH frames in one call and hand the events to a sink as flat records, with the same results as the replay driver.",
+      "command": "matching_engine::burst::Burst::{run, apply, stats, snapshot, check_invariants}",
+      "entry_point": "src/burst.rs",
+      "inputs": "Bytes of ITCH 5.0 frames, cut anywhere, and a sink called with the records of each message",
+      "outputs": "Records (message index, locate, event) per message, the bytes consumed, or a BurstError naming the frame offset; per-book state and Stats",
+      "test": "tests/burst.rs"
+    },
+    {
       "name": "Golden replay check",
       "description": "Replay a whole ITCH day, print the summary counts and the replay hash, and record or check them against a golden file.",
-      "command": "cargo run --release --example replay -- [--write GOLDEN | --check GOLDEN] [--limit N] [--diagnose] FILE",
+      "command": "cargo run --release --example replay -- [--write GOLDEN | --check GOLDEN | --compare] [--engine single|burst] [--snapshot-every K] [--limit N] [--diagnose] FILE",
       "entry_point": "examples/replay.rs",
       "inputs": "An ITCH 5.0 file, optionally a golden file",
-      "outputs": "Summary lines and the replay hash on stdout; with --check, exit status 1 and the differing lines on any difference",
+      "outputs": "Summary lines and the replay hash on stdout; with --check, exit status 1 and the differing lines on any difference; with --compare, exit status 1 and the first difference between the two engines",
       "test": "none",
       "debt_issue": 36
     },
@@ -68,17 +77,17 @@
     {
       "name": "Latency and throughput benchmark",
       "description": "Time every message of the ITCH day through the replay and measure throughput, as one JSON line per run.",
-      "command": "cargo run --release --example bench -- [--limit N] [--window HH:MM:SS-HH:MM:SS] [--commit LABEL] [--no-throughput] [--allow-non-linux] FILE",
+      "command": "cargo run --release --example bench -- [--engine single|burst] [--limit N] [--window HH:MM:SS-HH:MM:SS] [--commit LABEL] [--no-throughput] [--allow-non-linux] FILE",
       "entry_point": "examples/bench.rs",
       "inputs": "An ITCH 5.0 file",
-      "outputs": "One JSON line with latency percentiles, throughput, timer cost and host readings",
+      "outputs": "One JSON line with latency percentiles (alone and backlog for burst), throughput, timer cost, peak memory and host readings",
       "test": "none",
       "debt_issue": 36
     },
     {
       "name": "Repeated benchmark runs",
       "description": "Run the benchmark several times pinned to one CPU and summarise the runs.",
-      "command": "scripts/bench.sh [-n RUNS] [-c CPU] [-l LIMIT] [FILE]",
+      "command": "scripts/bench.sh [-n RUNS] [-c CPU] [-l LIMIT] [-e ENGINE] [FILE]",
       "entry_point": "scripts/bench.sh",
       "inputs": "An ITCH 5.0 file (default $ITCH_DIR/12302019.NASDAQ_ITCH50)",
       "outputs": "One JSON line per run and a summary JSON line on stdout; a table on stderr",
@@ -108,7 +117,7 @@
     {
       "name": "Compare two builds",
       "description": "Run a baseline and a candidate binary in alternating pairs and give a verdict on one declared statistic.",
-      "command": "scripts/compare.sh [-s STAT] [-n PAIRS] [-c CPU] [-l LIMIT] [-t] [-w WINDOW] [-m PART] [-f FLOOR] BASELINE CANDIDATE [FILE]",
+      "command": "scripts/compare.sh [-s STAT] [-n PAIRS] [-c CPU] [-l LIMIT] [-t] [-w WINDOW] [-e ENGINE] [-m PART] [-f FLOOR] BASELINE CANDIDATE [FILE]",
       "entry_point": "scripts/compare.sh",
       "inputs": "Two bench or micro binaries and an ITCH 5.0 file",
       "outputs": "Run lines, per-pair differences and a summary line with the verdict on stdout; tables on stderr",
