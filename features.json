@@ -46,6 +46,15 @@
       "test": "tests/replay.rs"
     },
     {
+      "name": "Burst replay engine",
+      "description": "Replay a whole slice of ITCH 5.0 frames through every book at once, with the same events, counters and books as the replay driver.",
+      "command": "matching_engine::burst::Burst::run",
+      "entry_point": "src/burst.rs",
+      "inputs": "A slice of ITCH 5.0 frames and a sink for batches of events",
+      "outputs": "Batches of 32-byte Records (event, locate and message index), the bytes consumed or a BurstError with its offset, and the same queries and Stats as Replay",
+      "test": "src/burst.rs"
+    },
+    {
       "name": "Golden replay check",
       "description": "Replay a whole ITCH day, print the summary counts and the replay hash, and record or check them against a golden file.",
       "command": "cargo run --release --example replay -- [--write GOLDEN | --check GOLDEN] [--limit N] [--diagnose] FILE",
