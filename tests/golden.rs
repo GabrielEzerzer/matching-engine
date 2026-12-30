@@ -3,7 +3,10 @@
 #[path = "../harness/golden.rs"]
 mod golden;
 
-use golden::{ReplayHasher, encode_event, hex};
+use std::collections::BTreeSet;
+
+use golden::{BurstState, ReplayHasher, encode_event, hex};
+use matching_engine::burst::Burst;
 use matching_engine::itch::{Header, Message};
 use matching_engine::replay::Replay;
 use matching_engine::{Event, RejectReason};
@@ -166,4 +169,57 @@ fn periodic_checkpoints_are_pinned() {
 #[test]
 fn the_checkpoint_period_is_two_to_the_twenty() {
     assert_eq!(golden::PERIOD, 1 << 20);
+}
+
+fn small_burst_digest(period: u64) -> String {
+    let frame = |body: Vec<u8>| [(body.len() as u16).to_be_bytes().to_vec(), body].concat();
+    let header =
+        |kind: u8, locate: u16| [vec![kind], locate.to_be_bytes().to_vec(), vec![0; 8]].concat();
+    let add = |reference: u64, side: u8, shares: u32| {
+        frame(
+            [
+                header(b'A', 7),
+                reference.to_be_bytes().to_vec(),
+                vec![side],
+                shares.to_be_bytes().to_vec(),
+                b"TEST    ".to_vec(),
+                500u32.to_be_bytes().to_vec(),
+            ]
+            .concat(),
+        )
+    };
+    let frames = [
+        add(1, b'B', 100),
+        add(2, b'S', 40),
+        frame([header(b'S', 0), vec![b'Q']].concat()),
+    ];
+    let mut burst = Burst::new();
+    let mut locates = BTreeSet::new();
+    let mut hasher = ReplayHasher::with_period(period);
+    for f in &frames {
+        let used = burst.run(f, |records| {
+            for r in records {
+                locates.insert(r.locate());
+                hasher.events(r.locate(), &[r.event()]);
+            }
+        });
+        assert!(matches!(used, Ok(n) if n == f.len()));
+        let system_event = (f[2] == b'S').then(|| f[13]);
+        let state = BurstState {
+            burst: &burst,
+            locates: &locates,
+        };
+        hasher.checkpoint(system_event, &state);
+    }
+    hex(&hasher.finish(&BurstState {
+        burst: &burst,
+        locates: &locates,
+    }))
+}
+
+#[test]
+fn burst_gives_the_same_digest_as_replay() {
+    for period in [golden::PERIOD, 2, 1] {
+        assert_eq!(small_burst_digest(period), small_replay_digest(period));
+    }
 }
