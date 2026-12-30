@@ -101,7 +101,8 @@ fn parse_args() -> Result<Args, String> {
         match arg.as_str() {
             "--limit" => {
                 let v = args.next().ok_or("--limit needs a number")?;
-                limit = Some(v.parse().map_err(|_| format!("bad --limit {v}"))?);
+                let n = v.parse().ok().filter(|&n| n > 0);
+                limit = Some(n.ok_or(format!("bad --limit {v}"))?);
             }
             "--window" => {
                 let v = args.next().ok_or("--window needs HH:MM:SS-HH:MM:SS")?;
