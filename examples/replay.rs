@@ -457,7 +457,7 @@ fn compare(file: &Path, limit: Option<u64>, every: u64) -> Result<String, Failur
             let slice = &data[used..used + cut.bytes];
             got.clear();
             want.clear();
-            burst
+            let consumed = burst
                 .run(slice, |records| {
                     got.extend(
                         records
@@ -466,14 +466,18 @@ fn compare(file: &Path, limit: Option<u64>, every: u64) -> Result<String, Failur
                     );
                 })
                 .map_err(|e| other(burst_error(&e, consumed_bytes + used as u64)))?;
+            if consumed != cut.bytes {
+                return Err(Failure::Differs(format!(
+                    "the slice after message {messages} is {} bytes long, burst applied {consumed}",
+                    cut.bytes
+                )));
+            }
             for (i, item) in Frames::new(slice).enumerate() {
                 let msg = item.map_err(|e| other(e.to_string()))?;
                 let applied = replay.apply(&msg).map_err(|e| other(e.to_string()))?;
                 let index = messages + i as u64;
                 want.extend(applied.events.iter().map(|&e| (index, applied.locate, e)));
-                if applied.command.is_some() {
-                    locates.insert(applied.locate);
-                }
+                locates.insert(applied.locate);
             }
             if got != want {
                 let i = got.iter().zip(&want).take_while(|(a, b)| a == b).count();

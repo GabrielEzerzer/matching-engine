@@ -753,6 +753,36 @@ fn every_stream_ends_with_the_same_books_however_it_is_cut() {
     assert_eq!(whole, snapshot_after(Cuts::Random(3)));
 }
 
+fn directory(locate: Locate, symbol: &[u8; 8]) -> Vec<u8> {
+    let mut m = vec![0, 39, b'R'];
+    m.extend_from_slice(&locate.to_be_bytes());
+    m.extend_from_slice(&[0; 8]);
+    m.extend_from_slice(symbol);
+    m.extend_from_slice(b"QN\0\0\0dNCZ PNN1N\0\0\0\0N");
+    m
+}
+
+#[test]
+fn the_latest_directory_message_names_the_locate() {
+    let mut bytes = directory(7, b"FIRST   ");
+    bytes.extend(directory(8, b"OTHER   "));
+    bytes.extend(directory(7, b"SECOND  "));
+    let (frames, _) = frames_of(&bytes);
+    assert_eq!(frames.len(), 3);
+    for cuts in [Cuts::AllAtOnce, Cuts::OneMessage] {
+        let mut burst = Burst::new();
+        let mut start = 0;
+        for end in slices(&bytes, &frames, cuts) {
+            start += burst.run(&bytes[start..end], |_| {}).unwrap();
+        }
+        assert_eq!(start, bytes.len());
+        assert_eq!(burst.symbol(7), Some(*b"SECOND  "));
+        assert_eq!(burst.symbol(8), Some(*b"OTHER   "));
+        assert_eq!(burst.symbol(9), None);
+        check(&bytes, cuts, true, 1).unwrap();
+    }
+}
+
 fn apply_config() -> Config {
     let cases = std::env::var("PROPTEST_CASES")
         .ok()

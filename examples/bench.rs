@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use hdrhistogram::Histogram;
 use host::{Json, control_ms, cpus_allowed, loadavg};
-use matching_engine::burst::{Burst, BurstError, Cause};
+use matching_engine::burst::{Burst, BurstError, Cause, Record};
 use matching_engine::itch::{Frames, ItchError, split_frame};
 use matching_engine::replay::Replay;
 use stream::{ChunkReader, DEFAULT_CHUNK};
@@ -22,7 +22,7 @@ use stream::{ChunkReader, DEFAULT_CHUNK};
 const MIN_FRAME: usize = 14;
 const TICK_MASK: u32 = (1 << 31) - 1;
 const BOOK_BIT: u32 = 1 << 31;
-const LOOKAHEAD_GROUPS: usize = 4;
+const IN_FLIGHT: usize = 128;
 
 #[cfg(target_arch = "x86_64")]
 mod tsc {
@@ -369,8 +369,8 @@ fn burst_passes(args: &Args, out: &mut Json, ns_per_tick: f64) -> Result<(), Str
     }
     put_latency(out, "alone_", &alone, ns_per_tick);
     put_latency(out, "backlog_", &backlog, ns_per_tick);
-    out.num("lookahead_groups", LOOKAHEAD_GROUPS);
-    out.num("backlog_groups", backlog.groups);
+    out.num("backlog_in_flight", IN_FLIGHT);
+    out.num("backlog_calls", backlog.calls);
     out.num("latency_saturated", alone.saturated + backlog.saturated);
     out.float("alone_wall_s", alone.wall.as_secs_f64(), 3);
     out.float("backlog_wall_s", backlog.wall.as_secs_f64(), 3);
@@ -391,41 +391,66 @@ fn burst_error(e: &BurstError) -> String {
     }
 }
 
-struct Span {
+struct Range {
     bytes: usize,
-    messages: usize,
     stop: bool,
 }
 
-fn span(data: &[u8], max_messages: u64, end: u64, books: &mut Vec<bool>) -> Span {
-    books.clear();
-    let mut s = Span {
-        bytes: 0,
-        messages: 0,
+fn range(data: &[u8], left: u64, end: u64) -> Range {
+    let mut r = Range {
+        bytes: data.len(),
         stop: false,
     };
-    while (s.messages as u64) < max_messages {
-        let Ok(Some((body, used))) = split_frame(&data[s.bytes..]) else {
-            return s;
-        };
-        if body.len() >= 11 {
-            let mut ts = [0u8; 8];
-            ts[2..].copy_from_slice(&body[5..11]);
-            if u64::from_be_bytes(ts) >= end {
-                s.stop = true;
-                return s;
-            }
-        }
-        books.push(matches!(
-            body.first(),
-            Some(b'A' | b'F' | b'E' | b'C' | b'X' | b'D' | b'U')
-        ));
-        s.bytes += used;
-        s.messages += 1;
+    if end == u64::MAX && left > (data.len() / MIN_FRAME) as u64 {
+        return r;
     }
-    s.stop = true;
-    s
+    r.bytes = 0;
+    for _ in 0..left {
+        match frame_before(&data[r.bytes..], end) {
+            Next::Frame(_, used) => r.bytes += used,
+            Next::Unfinished => return r,
+            Next::End => break,
+        }
+    }
+    r.stop = true;
+    r
 }
+
+enum Next<'a> {
+    Frame(&'a [u8], usize),
+    Unfinished,
+    End,
+}
+
+#[inline(always)]
+fn frame_before(data: &[u8], end: u64) -> Next<'_> {
+    let Ok(Some((body, used))) = split_frame(data) else {
+        return Next::Unfinished;
+    };
+    if body.len() >= 11 {
+        let mut ts = [0u8; 8];
+        ts[2..].copy_from_slice(&body[5..11]);
+        if u64::from_be_bytes(ts) >= end {
+            return Next::End;
+        }
+    }
+    Next::Frame(body, used)
+}
+
+fn is_book(body: &[u8]) -> bool {
+    matches!(
+        body.first(),
+        Some(b'A' | b'F' | b'E' | b'C' | b'X' | b'D' | b'U')
+    )
+}
+
+fn observe(records: &[Record]) {
+    for r in records {
+        black_box(r.event());
+    }
+}
+
+const TRUNCATED: &str = "truncated frame at the end of the file";
 
 fn burst_warm_up(
     reader: &mut ChunkReader,
@@ -434,22 +459,21 @@ fn burst_warm_up(
 ) -> Result<Warmup, String> {
     let wall = Instant::now();
     if let Some((start, _)) = window {
-        let mut books = Vec::new();
         loop {
             reader.fill().map_err(|e| e.to_string())?;
             if reader.data().is_empty() {
                 break;
             }
-            let s = span(reader.data(), u64::MAX, start, &mut books);
+            let r = range(reader.data(), u64::MAX, start);
             let n = burst
-                .run(&reader.data()[..s.bytes], |_| {})
+                .run(&reader.data()[..r.bytes], |_| {})
                 .map_err(|e| burst_error(&e))?;
             reader.consume(n);
-            if s.stop {
+            if r.stop {
                 break;
             }
-            if s.messages == 0 {
-                return Err("truncated frame at the end of the file".into());
+            if n == 0 {
+                return Err(TRUNCATED.into());
             }
         }
     }
@@ -468,28 +492,24 @@ fn burst_throughput(args: &Args) -> Result<Throughput, String> {
     let end = args.window.map_or(u64::MAX, |(_, end)| end);
     let limit = args.limit.unwrap_or(u64::MAX);
     let mut busy = Duration::ZERO;
-    let mut messages = 0u64;
-    let mut books = Vec::new();
     loop {
         reader.fill().map_err(|e| e.to_string())?;
         if reader.data().is_empty() {
             break;
         }
-        let s = span(reader.data(), limit - messages, end, &mut books);
-        if s.messages == 0 && !s.stop {
-            return Err("truncated frame at the end of the file".into());
-        }
+        let left = limit - (burst.stats().messages - warm.messages);
         let t0 = Instant::now();
+        let r = range(reader.data(), left, end);
         let n = burst
-            .run(&reader.data()[..s.bytes], |records| {
-                black_box(records.len());
-            })
+            .run(&reader.data()[..r.bytes], observe)
             .map_err(|e| burst_error(&e))?;
         busy += t0.elapsed();
         reader.consume(n);
-        messages += s.messages as u64;
-        if s.stop {
+        if r.stop {
             break;
+        }
+        if n == 0 {
+            return Err(TRUNCATED.into());
         }
     }
     Ok(Throughput {
@@ -520,82 +540,95 @@ fn burst_latency(args: &Args, mode: Mode) -> Result<Latency, String> {
     let (mut all_ticks, mut book_ticks, mut saturated) = (0u64, 0u64, 0u64);
     let capacity = DEFAULT_CHUNK / MIN_FRAME + 1;
     let mut timings: Vec<u32> = vec![1; capacity];
-    let mut groups: Vec<(u64, u32)> = Vec::with_capacity(capacity);
-    let mut books: Vec<bool> = Vec::with_capacity(capacity);
+    let mut calls: Vec<(u64, u32)> = Vec::with_capacity(capacity);
+    let mut book_at: Vec<u32> = Vec::with_capacity(capacity);
     std::hint::black_box(&mut timings);
     let mut messages = 0u64;
-    let mut group_count = 0u64;
+    let mut call_count = 0u64;
     loop {
         reader.fill().map_err(|e| e.to_string())?;
         if reader.data().is_empty() {
             break;
         }
         let data = reader.data();
-        let s = span(data, limit - messages, end, &mut books);
-        if s.messages == 0 && !s.stop {
-            return Err("truncated frame at the end of the file".into());
-        }
-        let mut store = |i: usize, ticks: u64| {
+        let left = limit - messages;
+        let mut n = 0usize;
+        let mut at = 0usize;
+        let mut stop = false;
+        let mut store = |i: usize, ticks: u64, body: &[u8]| {
             let stored = if ticks > u64::from(TICK_MASK) {
                 saturated += 1;
                 TICK_MASK
             } else {
                 ticks as u32
             };
-            timings[i] = stored | if books[i] { BOOK_BIT } else { 0 };
+            timings[i] = stored | if is_book(body) { BOOK_BIT } else { 0 };
         };
         match mode {
-            Mode::Alone => {
-                let mut at = 0;
-                for i in 0..s.messages {
-                    let used = 2 + usize::from(u16::from_be_bytes([data[at], data[at + 1]]));
-                    let t0 = tsc::start();
-                    let n = burst
-                        .run(&data[at..at + used], |records| {
-                            black_box(records.len());
-                        })
-                        .map_err(|e| burst_error(&e))?;
-                    let t1 = tsc::stop();
-                    black_box(n);
-                    store(i, t1.wrapping_sub(t0));
-                    at += used;
+            Mode::Alone => loop {
+                if n as u64 == left {
+                    stop = true;
+                    break;
                 }
-            }
+                let t0 = tsc::start();
+                let (body, used) = match frame_before(&data[at..], end) {
+                    Next::Frame(body, used) => (body, used),
+                    Next::Unfinished => break,
+                    Next::End => {
+                        stop = true;
+                        break;
+                    }
+                };
+                let consumed = burst
+                    .run(&data[at..at + used], observe)
+                    .map_err(|e| burst_error(&e))?;
+                let t1 = tsc::stop();
+                black_box(consumed);
+                store(n, t1.wrapping_sub(t0), body);
+                at += used;
+                n += 1;
+            },
             Mode::Backlog => {
-                groups.clear();
+                let r = range(data, left, end);
+                stop = r.stop;
+                calls.clear();
+                book_at.clear();
                 let t_start = tsc::start();
-                burst
-                    .run(&data[..s.bytes], |records| {
-                        let t = tsc::stop();
+                let consumed = burst
+                    .run(&data[..r.bytes], |records| {
+                        observe(records);
                         let last = records.last().map_or(0, |r| r.message());
-                        groups.push((t, last));
+                        calls.push((tsc::stop(), last));
                     })
                     .map_err(|e| burst_error(&e))?;
                 let t_end = tsc::stop();
-                group_count += groups.len() as u64;
-                let opened = |k: usize| {
-                    if k < LOOKAHEAD_GROUPS {
-                        t_start
-                    } else {
-                        groups[k - LOOKAHEAD_GROUPS].0
+                call_count += calls.len() as u64;
+                let (mut before, mut own) = (0usize, 0usize);
+                while at < consumed {
+                    let Next::Frame(body, used) = frame_before(&data[at..consumed], u64::MAX)
+                    else {
+                        return Err("the burst engine ended inside a frame".into());
+                    };
+                    if let Some(k) = book_at.len().checked_sub(IN_FLIGHT) {
+                        while before < calls.len() && calls[before].1 <= book_at[k] {
+                            before += 1;
+                        }
                     }
-                };
-                let mut next = 0usize;
-                for (k, &(t, last)) in groups.iter().enumerate() {
-                    let ticks = t.wrapping_sub(opened(k));
-                    while next <= last as usize {
-                        store(next, ticks);
-                        next += 1;
+                    while own < calls.len() && (calls[own].1 as usize) < n {
+                        own += 1;
                     }
-                }
-                let ticks = t_end.wrapping_sub(opened(groups.len()));
-                while next < s.messages {
-                    store(next, ticks);
-                    next += 1;
+                    let from = before.checked_sub(1).map_or(t_start, |c| calls[c].0);
+                    let to = calls.get(own).map_or(t_end, |c| c.0);
+                    store(n, to.wrapping_sub(from), body);
+                    if is_book(body) {
+                        book_at.push(n as u32);
+                    }
+                    at += used;
+                    n += 1;
                 }
             }
         }
-        for &t in &timings[..s.messages] {
+        for &t in &timings[..n] {
             let ticks = u64::from(t & TICK_MASK);
             all.saturating_record(ticks);
             all_ticks += ticks;
@@ -604,10 +637,13 @@ fn burst_latency(args: &Args, mode: Mode) -> Result<Latency, String> {
                 book_ticks += ticks;
             }
         }
-        reader.consume(s.bytes);
-        messages += s.messages as u64;
-        if s.stop {
+        reader.consume(at);
+        messages += n as u64;
+        if stop {
             break;
+        }
+        if n == 0 {
+            return Err(TRUNCATED.into());
         }
     }
     if messages + warmup.messages != burst.stats().messages {
@@ -622,7 +658,7 @@ fn burst_latency(args: &Args, mode: Mode) -> Result<Latency, String> {
         all_ticks,
         book_ticks,
         saturated,
-        groups: group_count,
+        calls: call_count,
         wall: wall.elapsed(),
     })
 }
@@ -751,7 +787,7 @@ struct Latency {
     all_ticks: u64,
     book_ticks: u64,
     saturated: u64,
-    groups: u64,
+    calls: u64,
     wall: Duration,
 }
 
@@ -838,7 +874,7 @@ fn latency_pass(args: &Args) -> Result<Latency, String> {
         all_ticks,
         book_ticks,
         saturated,
-        groups: 0,
+        calls: 0,
         wall: wall.elapsed(),
     })
 }

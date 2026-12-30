@@ -2,6 +2,7 @@
 
 #[forbid(unsafe_code)]
 mod book;
+#[cfg(target_pointer_width = "64")]
 #[forbid(unsafe_code)]
 pub mod burst;
 #[forbid(unsafe_code)]
