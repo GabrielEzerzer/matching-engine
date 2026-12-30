@@ -411,7 +411,7 @@ mod tests {
         };
         let prices = colliding_prices(2, 4);
         let mut ids = Vec::new();
-        let mut add = |s: &mut Stream, id: u64, price: u32| {
+        let add = |s: &mut Stream, id: u64, price: u32| {
             let fields: [&[u8]; 5] = [
                 &id.to_be_bytes(),
                 b"B",
