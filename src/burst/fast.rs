@@ -111,7 +111,7 @@ impl Ladder {
             cmd.key >> 1,
             message,
             u64::from(cmd.id),
-            u64::from(cmd.other),
+            std::hint::select_unpredictable(pair, u64::from(cmd.other), 0),
             entry[QTY],
         );
         true

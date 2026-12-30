@@ -411,21 +411,11 @@ mod tests {
         };
         let prices = colliding_prices(2, 4);
         let mut ids = Vec::new();
-        let add = |s: &mut Stream, id: u64, price: u32| {
-            let fields: [&[u8]; 5] = [
-                &id.to_be_bytes(),
-                b"B",
-                &100u32.to_be_bytes(),
-                b"TEST    ",
-                &price.to_be_bytes(),
-            ];
-            s.frame(b'A', 1, &fields);
-        };
-        add(&mut s, 1, 900_000_000);
+        add_order(&mut s, 1, b'B', 900_000_000);
         for id in 2..messages {
             if s.next(5) < 3 {
                 let price = prices[s.next(prices.len() as u64) as usize];
-                add(&mut s, id, price);
+                add_order(&mut s, id, b'B', price);
                 ids.push(id);
             } else if !ids.is_empty() {
                 let at = s.next(ids.len() as u64) as usize;
@@ -453,6 +443,80 @@ mod tests {
                 &stream(seed, 6_000),
                 Burst::with_limits(entries, extra_levels),
             );
+        }
+    }
+
+    fn add_order(s: &mut Stream, id: u64, side: u8, price: u32) {
+        let fields: [&[u8]; 5] = [
+            &id.to_be_bytes(),
+            &[side],
+            &100u32.to_be_bytes(),
+            b"TEST    ",
+            &price.to_be_bytes(),
+        ];
+        s.frame(b'A', 1, &fields);
+    }
+
+    fn wide_stream(seed: u64, messages: usize, base: u32, apart: bool) -> Vec<u8> {
+        let mut s = Stream {
+            bytes: Vec::new(),
+            seed,
+        };
+        for _ in 0..messages {
+            let (id, new_id) = (s.next(60), s.next(60));
+            let side = if s.next(2) == 0 { b'B' } else { b'S' };
+            let step = if s.next(12) == 0 { 1 } else { 100 };
+            let near = base.saturating_add(s.next(3_000) as u32 * step);
+            let price = match (apart, side) {
+                (false, _) => near,
+                (true, b'B') => near / 200 * 100,
+                (true, _) => near / 2 + (1 << 31),
+            };
+            match s.next(10) {
+                0..=4 => add_order(&mut s, id, side, price),
+                5 | 6 => s.frame(b'D', 1, &[&id.to_be_bytes()]),
+                _ => {
+                    let shares = 50u32.to_be_bytes();
+                    let (id, new_id) = (id.to_be_bytes(), new_id.to_be_bytes());
+                    s.frame(b'U', 1, &[&id, &new_id, &shares, &price.to_be_bytes()]);
+                }
+            }
+        }
+        s.bytes
+    }
+
+    #[test]
+    fn prices_across_many_windows_give_the_results_of_replay() {
+        for (n, base) in [500, 1_000_000, 4_294_000_000].into_iter().enumerate() {
+            for apart in [false, true] {
+                check(
+                    &wide_stream(21 + n as u64, 20_000, base, apart),
+                    Burst::new(),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn prices_at_the_edges_of_a_window_give_the_results_of_replay() {
+        for (side, tick) in [(b'B', 1), (b'B', 100), (b'S', -1), (b'S', -100)] {
+            for top in [255, 256] {
+                for jump in [1023, 1024, 1025, 2048] {
+                    let mut s = Stream {
+                        bytes: Vec::new(),
+                        seed: 1,
+                    };
+                    for (id, at) in (1..).zip([0, top, top + jump, top + jump - 1024, 3]) {
+                        let start = if tick % 100 == 0 {
+                            1_000_000
+                        } else {
+                            1_000_007
+                        };
+                        add_order(&mut s, id, side, (start + tick * at) as u32);
+                    }
+                    check(&s.bytes, Burst::new());
+                }
+            }
         }
     }
 
