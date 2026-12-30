@@ -218,6 +218,10 @@ fn small_burst_digest(period: u64) -> String {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_pointer_width = "64"),
+    ignore = "Burst needs a 64-bit target"
+)]
 fn burst_gives_the_same_digest_as_replay() {
     for period in [golden::PERIOD, 2, 1] {
         assert_eq!(small_burst_digest(period), small_replay_digest(period));
