@@ -33,7 +33,7 @@ Built with AI coding agents under the author's direction. Every pull request tha
 
 ## The burst engine
 
-`src/burst.rs` and `src/burst/` replay a slice of the stream through every book at once with the results of `Replay`, about four times as fast. The day's message mix makes this possible: almost every message is an add that rests without trading, a cancel, or a replace, and each of those touches one price level and one queue entry.
+`src/burst.rs` and `src/burst/` replay a slice of the stream through every book at once with the results of `Replay`, about three times as fast. The day's message mix makes this possible: almost every message is an add that rests without trading, a cancel, or a replace, and each of those touches one price level and one queue entry.
 
 - Messages are decoded in groups of 32 (`group`). Each group passes through four stages before it executes; while it waits, the stages prefetch the cache lines it will touch (`warm`): the queue entries of the orders it removes, the price levels its adds land on, and the queue tails. By the time a group executes, its memory is in cache.
 - A book's levels sit in a window of 1,024 consecutive prices per side, indexed directly by price (`ladder`). A price outside the window gets a slot from a hashed table. An order is its entry in its level's append-only queue; a removed order leaves an empty entry that is skipped and reclaimed later.
