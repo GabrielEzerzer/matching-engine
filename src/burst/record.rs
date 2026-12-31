@@ -3,13 +3,14 @@
 use crate::itch::Locate;
 use crate::{Event, RejectReason};
 
-pub(super) const ACCEPTED: u32 = 1;
-pub(super) const TRADE: u32 = 2;
+pub(super) const ACCEPTED: u32 = 0;
+pub(super) const CANCELLED: u32 = 1;
+pub(super) const REPLACED: u32 = 2;
 pub(super) const FILLED: u32 = 3;
-pub(super) const CANCELLED: u32 = 4;
-pub(super) const REPLACED: u32 = 5;
-pub(super) const REDUCED: u32 = 6;
-pub(super) const REJECTED: u32 = 7;
+pub(super) const TRADE: u32 = 4;
+pub(super) const REDUCED: u32 = 5;
+pub(super) const REJECTED: u32 = 6;
+const COMMON: u32 = 4;
 const LOCATE_SHIFT: u32 = 16;
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -84,19 +85,25 @@ impl Record {
 
     pub fn event(&self) -> Event {
         let (id, qty) = (self.first_id, self.qty);
-        match self.kind_and_locate & ((1 << LOCATE_SHIFT) - 1) {
-            ACCEPTED => Event::Accepted { id },
+        let kind = self.kind_and_locate & ((1 << LOCATE_SHIFT) - 1);
+        if kind < COMMON {
+            let common = [
+                Event::Accepted { id },
+                Event::Cancelled { id, remaining: qty },
+                Event::Replaced {
+                    old_id: id,
+                    new_id: self.second_id,
+                },
+                Event::Filled { id },
+            ];
+            return common[kind as usize];
+        }
+        match kind {
             TRADE => Event::Trade {
                 taker_id: self.second_id,
                 maker_id: id,
                 price: self.price,
                 qty,
-            },
-            FILLED => Event::Filled { id },
-            CANCELLED => Event::Cancelled { id, remaining: qty },
-            REPLACED => Event::Replaced {
-                old_id: id,
-                new_id: self.second_id,
             },
             REDUCED => Event::Reduced {
                 id,
@@ -126,5 +133,53 @@ fn reason_from_code(code: u32) -> RejectReason {
         1 => RejectReason::DuplicateOrderId,
         2 => RejectReason::UnknownOrder,
         _ => RejectReason::ReduceTooLarge,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Record;
+    use crate::{Event, RejectReason};
+
+    #[test]
+    fn every_kind_round_trips() {
+        let reasons = [
+            RejectReason::ZeroQuantity,
+            RejectReason::DuplicateOrderId,
+            RejectReason::UnknownOrder,
+            RejectReason::ReduceTooLarge,
+        ];
+        let mut events = vec![
+            Event::Accepted { id: u64::MAX },
+            Event::Trade {
+                taker_id: 1 << 63,
+                maker_id: 7,
+                price: u32::MAX,
+                qty: 3,
+            },
+            Event::Filled { id: 9 },
+            Event::Cancelled {
+                id: 11,
+                remaining: u32::MAX,
+            },
+            Event::Replaced {
+                old_id: 13,
+                new_id: 14,
+            },
+            Event::Reduced {
+                id: 15,
+                by: 4,
+                remaining: 0,
+            },
+        ];
+        events.extend(reasons.map(|reason| Event::Rejected { id: 17, reason }));
+        for event in events {
+            for (locate, message) in [(0, 0), (65535, u32::MAX), (1234, 99)] {
+                let record = Record::from_event(event, locate, message);
+                assert_eq!(record.event(), event);
+                assert_eq!(record.locate(), locate);
+                assert_eq!(record.message(), message);
+            }
+        }
     }
 }
