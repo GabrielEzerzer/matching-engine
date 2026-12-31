@@ -30,7 +30,7 @@ Between the fastest and slowest of three runs, throughput differed by at most 2.
 
 What is timed: everything from the raw bytes in memory to the last result, so finding frames, parsing and matching are all included, and nothing is prepared beforehand. Files are read between the timed regions. Both engines validate every frame and produce every event.
 
-Both engines hand every event to the benchmark as an `Event`, and it reads each one the same way. `Burst` produces flat 32-byte records and converts them for this, which branches on the kind of event and costs about 7 ns a message. A caller that can use the records as they are gets the higher figure in the extra row, but that isn't the comparison.
+Both engines hand every event to the benchmark as an `Event`, and it reads each one the same way. `Burst` produces flat 32-byte records and converts them for this, which at `873f458` branched on the kind of event and cost about 7 ns a message. A caller that can use the records as they are gets the higher figure in the extra row, but that isn't the comparison.
 
 The timer costs about 23 ns and is included in every latency.
 
@@ -89,7 +89,7 @@ Measured on the prototype or the finished engine, on the same machine and day wi
 | Splitting adds and removals into separate functions | No change. |
 | A heap for the levels off the window | 1.6% less throughput and 5% more p99.9 latency than a list sorted when needed. |
 
-The finished engine is about 12% slower than the prototype (34.5 million a second), which left out some of the checks. Turning records into events mispredicts often and can probably be made cheaper ([#47](https://github.com/GabrielEzerzer/matching-engine/issues/47)).
+The finished engine is about 12% slower than the prototype (34.5 million a second), which left out some of the checks. Turning records into events mispredicted often. Building the four common events in an array and picking one by index ([#47](https://github.com/GabrielEzerzer/matching-engine/issues/47)) later raised `Burst`'s full-day throughput, reading every event, by 9.0% to 9.7% on the same machine type with default pages, in two comparisons of six pairs.
 
 ## Against public engines
 
