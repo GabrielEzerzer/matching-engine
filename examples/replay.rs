@@ -1,24 +1,25 @@
 //! Replays an ITCH 5.0 file through one book per instrument and prints the summary counts and the golden replay hash.
 //! It optionally records them or checks them against a recorded file, exiting with status 1 on any difference.
 //! `--engine burst` replays through `Burst`; `--compare` checks every event of `Burst` against `Replay`.
+//! `--book-hashes FILE` also writes one hash per book, over its events and its final state.
 
 #[path = "../harness/golden.rs"]
 mod golden;
 #[path = "../harness/stream.rs"]
 mod stream;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
 use matching_engine::burst::{Burst, BurstError, Cause};
 use matching_engine::itch::{Frames, ItchError, Locate, split_frame};
-use matching_engine::replay::{CommandKind, Replay, Stats};
-use matching_engine::{Event, RejectReason, Side};
+use matching_engine::replay::{CommandKind, Replay, Stats, TAKER_ID_BASE};
+use matching_engine::{Event, OrderId, RejectReason, Side};
 use sha2::{Digest, Sha256};
 
-use golden::{BurstState, PERIOD, ReplayHasher, hex};
+use golden::{BurstState, PERIOD, ReplayHasher, encode_book, encode_event, hex};
 use stream::{ChunkReader, DEFAULT_CHUNK};
 
 enum Mode {
@@ -40,11 +41,12 @@ struct Args {
     limit: Option<u64>,
     diagnose: bool,
     snapshot_every: u64,
+    book_hashes: Option<PathBuf>,
     file: PathBuf,
 }
 
 const USAGE: &str = "usage: replay [--write GOLDEN | --check GOLDEN | --compare] [--engine single|burst] \
-                     [--limit N] [--diagnose] [--snapshot-every N] FILE";
+                     [--limit N] [--diagnose] [--snapshot-every N] [--book-hashes FILE] FILE";
 
 fn parse_args() -> Result<Args, String> {
     let mut mode = Mode::Print;
@@ -52,6 +54,7 @@ fn parse_args() -> Result<Args, String> {
     let mut limit = None;
     let mut diagnose = false;
     let mut snapshot_every = PERIOD;
+    let mut book_hashes = None;
     let mut file = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -63,6 +66,9 @@ fn parse_args() -> Result<Args, String> {
                 limit = Some(n.parse().map_err(|_| format!("bad --limit {n}"))?);
             }
             "--diagnose" => diagnose = true,
+            "--book-hashes" => {
+                book_hashes = Some(args.next().ok_or("--book-hashes needs a path")?.into())
+            }
             "--compare" => mode = Mode::Compare,
             "--engine" => {
                 engine = match args.next().as_deref() {
@@ -83,8 +89,10 @@ fn parse_args() -> Result<Args, String> {
             _ => file = Some(PathBuf::from(arg)),
         }
     }
-    if diagnose && (engine == Engine::Burst || matches!(mode, Mode::Compare)) {
-        return Err("--diagnose needs the single engine and no --compare".into());
+    if (diagnose || book_hashes.is_some())
+        && (engine == Engine::Burst || matches!(mode, Mode::Compare))
+    {
+        return Err("--diagnose and --book-hashes need the single engine and no --compare".into());
     }
     Ok(Args {
         mode,
@@ -92,6 +100,7 @@ fn parse_args() -> Result<Args, String> {
         limit,
         diagnose,
         snapshot_every,
+        book_hashes,
         file: file.ok_or(USAGE)?,
     })
 }
@@ -124,7 +133,12 @@ fn main() -> ExitCode {
         };
     }
     let result = match args.engine {
-        Engine::Single => run(&args.file, args.limit, args.diagnose),
+        Engine::Single => run(
+            &args.file,
+            args.limit,
+            args.diagnose,
+            args.book_hashes.as_deref(),
+        ),
         Engine::Burst => run_burst(&args.file, args.limit),
     };
     let lines = match result {
@@ -207,7 +221,12 @@ fn check(path: &Path, computed: &[(String, String)]) -> ExitCode {
     }
 }
 
-fn run(file: &Path, limit: Option<u64>, diagnose: bool) -> Result<Vec<(String, String)>, String> {
+fn run(
+    file: &Path,
+    limit: Option<u64>,
+    diagnose: bool,
+    book_hashes: Option<&Path>,
+) -> Result<Vec<(String, String)>, String> {
     let mut reader = ChunkReader::open(file, DEFAULT_CHUNK).map_err(|e| e.to_string())?;
     let mut input_sha = Sha256::new();
     let mut input_bytes = 0u64;
@@ -216,6 +235,7 @@ fn run(file: &Path, limit: Option<u64>, diagnose: bool) -> Result<Vec<(String, S
     let mut hasher = ReplayHasher::new();
     let mut next_progress = 50_000_000u64;
     let mut diag = Diagnostics::default();
+    let mut books = BookHashes::default();
     'file: loop {
         let new = reader.fill().map_err(|e| e.to_string())?;
         let data = reader.data();
@@ -239,6 +259,9 @@ fn run(file: &Path, limit: Option<u64>, diagnose: bool) -> Result<Vec<(String, S
             let before = diagnose.then(|| Before::capture(&replay, &msg));
             let applied = replay.apply(&msg).map_err(|e| e.to_string())?;
             hasher.events(applied.locate, applied.events);
+            if book_hashes.is_some() {
+                books.events(applied.locate, applied.events);
+            }
             hasher.after_message(&msg, &replay);
             if let Some(before) = before {
                 diag.record(&before, &msg, &replay);
@@ -262,6 +285,9 @@ fn run(file: &Path, limit: Option<u64>, diagnose: bool) -> Result<Vec<(String, S
     if diagnose {
         diag.print();
     }
+    if let Some(path) = book_hashes {
+        books.write(path, &replay)?;
+    }
     let complete = limit.is_none();
     let hash = hasher.finish(&replay);
     let mut totals = Totals::default();
@@ -282,6 +308,102 @@ fn run(file: &Path, limit: Option<u64>, diagnose: bool) -> Result<Vec<(String, S
         input_sha,
         hash,
     ))
+}
+
+#[derive(Default)]
+struct BookHashes {
+    books: BTreeMap<Locate, BookHash>,
+    buf: Vec<u8>,
+}
+
+#[derive(Default)]
+struct BookHash {
+    sha: Sha256,
+    events: u64,
+    takers: u64,
+    last_taker: OrderId,
+}
+
+impl BookHash {
+    fn local(&mut self, id: &mut OrderId) {
+        if *id >= TAKER_ID_BASE {
+            if *id != self.last_taker {
+                self.last_taker = *id;
+                self.takers += 1;
+            }
+            *id = TAKER_ID_BASE + self.takers;
+        }
+    }
+}
+
+impl BookHashes {
+    fn events(&mut self, locate: Locate, events: &[Event]) {
+        if events.is_empty() {
+            return;
+        }
+        self.buf.clear();
+        let book = self.books.entry(locate).or_default();
+        for &event in events {
+            let mut event = event;
+            match &mut event {
+                Event::Accepted { id }
+                | Event::Filled { id }
+                | Event::Cancelled { id, .. }
+                | Event::Reduced { id, .. }
+                | Event::Rejected { id, .. } => book.local(id),
+                Event::Trade {
+                    taker_id, maker_id, ..
+                } => {
+                    book.local(taker_id);
+                    book.local(maker_id);
+                }
+                Event::Replaced { old_id, new_id } => {
+                    book.local(old_id);
+                    book.local(new_id);
+                }
+            }
+            encode_event(&mut self.buf, locate, &event);
+        }
+        book.sha.update(&self.buf);
+        book.events += events.len() as u64;
+    }
+
+    fn write(mut self, path: &Path, replay: &Replay) -> Result<(), String> {
+        for (locate, _) in replay.books() {
+            self.books.entry(locate).or_default();
+        }
+        let mut text = String::new();
+        for (
+            locate,
+            BookHash {
+                mut sha, events, ..
+            },
+        ) in self.books
+        {
+            let snapshot = replay
+                .book(locate)
+                .map(|b| b.snapshot())
+                .unwrap_or_default();
+            let mut state = Vec::new();
+            encode_book(&mut state, locate, &snapshot);
+            sha.update(&state);
+            let symbol = replay
+                .symbol(locate)
+                .map(|s| String::from_utf8_lossy(&s).trim().to_string())
+                .unwrap_or_else(|| "-".into());
+            let orders: usize = snapshot
+                .bids
+                .iter()
+                .chain(&snapshot.asks)
+                .map(|l| l.orders.len())
+                .sum();
+            text += &format!(
+                "{locate} {symbol} {events} {orders} {}\n",
+                hex(&sha.finalize())
+            );
+        }
+        std::fs::write(path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))
+    }
 }
 
 #[derive(Default)]
