@@ -1,5 +1,5 @@
 //! A slow reference book for the tests: every resting order in one flat Vec, each match found by a full scan.
-//! It shares the crate's public command and event types but none of its internals.
+//! It shares the crate's public command and event types but none of its internals. While halted it trades nothing.
 
 use matching_engine::{
     Command, Event, LevelSnapshot, OrderId, Price, Qty, RejectReason, Side, Snapshot,
@@ -17,11 +17,16 @@ struct RefOrder {
 pub struct ReferenceBook {
     orders: Vec<RefOrder>,
     next_seq: u64,
+    halted: bool,
 }
 
 impl ReferenceBook {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn set_matching(&mut self, on: bool) {
+        self.halted = !on;
     }
 
     pub fn apply(&mut self, cmd: Command, out: &mut Vec<Event>) {
@@ -141,7 +146,7 @@ impl ReferenceBook {
         mut qty: Qty,
         out: &mut Vec<Event>,
     ) -> Qty {
-        while qty > 0 {
+        while qty > 0 && !self.halted {
             let Some(i) = self.best_counterparty(side, limit) else {
                 break;
             };

@@ -56,6 +56,7 @@ impl Ladder {
             }
             if let [Some(bid), Some(ask)] = best
                 && bid >= ask
+                && !self.books[book as usize].may_cross
             {
                 return Err(format!(
                     "book {book} is crossed: best bid {bid} >= best ask {ask}"

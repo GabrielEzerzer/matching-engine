@@ -177,6 +177,10 @@ impl Burst {
         self.ladder.exact(locate).apply(command, events);
     }
 
+    pub fn set_matching(&mut self, locate: Locate, on: bool) {
+        self.ladder.exact(locate).set_matching(on);
+    }
+
     pub fn stats(&self) -> &Stats {
         &self.ledger.stats
     }
@@ -332,7 +336,7 @@ mod tests {
         }
     }
 
-    fn stream(seed: u64, messages: usize) -> Vec<u8> {
+    fn stream(seed: u64, messages: usize, halts: bool) -> Vec<u8> {
         let mut s = Stream {
             bytes: Vec::new(),
             seed,
@@ -340,6 +344,11 @@ mod tests {
         let mut ids: Vec<(u16, u64)> = Vec::new();
         for n in 0..messages as u64 {
             let locate = [1, 2, 3, 20_000][s.next(4) as usize];
+            if halts && s.next(40) == 0 {
+                let state = b"HPQTT"[s.next(5) as usize];
+                s.frame(b'H', locate, &[b"TEST    ", &[state, b' '], b"IPO1"]);
+                continue;
+            }
             let pick = s.next(10);
             if pick < 5 || ids.is_empty() {
                 let id = if s.next(20) == 0 {
@@ -445,7 +454,7 @@ mod tests {
             [(7, 64, 0), (11, 1 << 12, 4_110), (13, 1 << 14, 4_200)]
         {
             check(
-                &stream(seed, 6_000),
+                &stream(seed, 6_000, false),
                 Burst::with_limits(entries, extra_levels),
             );
         }
@@ -462,6 +471,14 @@ mod tests {
                 let data = deep_stream(seed, 6_000, few_levels);
                 check(&data, Burst::with_limits(entries, 4_104));
             }
+        }
+    }
+
+    #[test]
+    fn halted_and_crossed_books_give_the_results_of_replay() {
+        for seed in [17, 19, 23] {
+            check(&stream(seed, 8_000, true), Burst::new());
+            check(&stream(seed, 8_000, true), Burst::with_limits(64, 0));
         }
     }
 

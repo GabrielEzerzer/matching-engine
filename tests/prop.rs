@@ -1,5 +1,6 @@
 //! Property tests: random command streams go to both the real book and the slow reference book, which must
 //! emit the same events and hold the same orders after every command, with the book's invariants holding.
+//! Matching is turned off and on at random, so the books also cross while halted and resume crossed.
 //! Set PROPTEST_CASES to run more than DEFAULT_CASES.
 
 #[path = "../harness/commands.rs"]
@@ -51,12 +52,20 @@ proptest! {
     #![proptest_config(config())]
 
     #[test]
-    fn book_matches_reference(cmds in commands()) {
+    fn book_matches_reference(
+        cmds in commands(),
+        switches in prop::collection::vec(prop::option::weighted(0.05, any::<bool>()), 200),
+    ) {
         let mut book = OrderBook::new();
         let mut reference = ReferenceBook::new();
         let mut got = Vec::new();
         let mut want = Vec::new();
-        for (i, cmd) in cmds.iter().enumerate() {
+        for (i, (cmd, switch)) in cmds.iter().zip(&switches).enumerate() {
+            if let Some(on) = *switch {
+                book.set_matching(on);
+                reference.set_matching(on);
+                prop_assert_eq!(book.matching(), on);
+            }
             got.clear();
             want.clear();
             book.apply(*cmd, &mut got);

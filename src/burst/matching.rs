@@ -163,7 +163,8 @@ impl Ladder {
         let limit_key = limit.map_or(0, |price| u64::from(price_key(price, opposite)));
         let book = usize::from(locate);
         let mut qty = qty;
-        if self.books[book].bound[opposite as usize] > limit_key
+        if !self.books[book].halted
+            && self.books[book].bound[opposite as usize] > limit_key
             && self.best(book, opposite) > limit_key
         {
             qty = self.cross(book, id, opposite, limit_key, qty, events);
@@ -276,6 +277,7 @@ impl Ladder {
     #[inline(never)]
     pub(super) fn make_plain(&mut self, locate: Locate) {
         let book = usize::from(locate);
+        let halted = self.books[book].halted;
         let mut orders = Vec::new();
         for side in 0..2 {
             for level in self.book_levels(book as u32 * 2 + side) {
@@ -284,6 +286,7 @@ impl Ladder {
         }
         self.release_book(book);
         let plain = self.plain.entry(locate).or_default();
+        plain.set_matching(false);
         let mut ignored = Vec::new();
         for entry in orders {
             self.index[entry[ID] as usize] = 0;
@@ -299,6 +302,7 @@ impl Ladder {
             };
             plain.apply(command, &mut ignored);
         }
+        plain.set_matching(!halted);
         self.books[book] = Book::PLAIN;
     }
 
@@ -317,6 +321,25 @@ impl Ladder {
         }
         let head = self.levels[self.best_level(book, side, best)][HEAD];
         Some(u64::from(self.log[head as usize][ID]))
+    }
+
+    fn table_set_matching(&mut self, locate: Locate, on: bool) {
+        let book = usize::from(locate);
+        self.books[book].halted = !on;
+        self.books[book].may_cross = !on || self.table_crossed(book);
+    }
+
+    fn table_continuous(&mut self, locate: Locate) -> bool {
+        let book = usize::from(locate);
+        if self.books[book].may_cross {
+            self.books[book].may_cross = self.books[book].halted || self.table_crossed(book);
+        }
+        !self.books[book].may_cross
+    }
+
+    fn table_crossed(&mut self, book: usize) -> bool {
+        let (bid, ask) = (self.best(book, 0), self.best(book, 1));
+        bid != 0 && ask != 0 && price_key((bid - 1) as u32, 0) >= price_key((ask - 1) as u32, 1)
     }
 
     fn table_best_price(&mut self, locate: Locate, side: Side) -> Option<Price> {
@@ -357,6 +380,20 @@ impl ReplayBook for ExactBook<'_> {
         match self {
             ExactBook::Table { ladder, locate } => ladder.table_apply(*locate, command, events),
             ExactBook::Plain(book) => book.apply(command, events),
+        }
+    }
+
+    fn set_matching(&mut self, on: bool) {
+        match self {
+            ExactBook::Table { ladder, locate } => ladder.table_set_matching(*locate, on),
+            ExactBook::Plain(book) => book.set_matching(on),
+        }
+    }
+
+    fn continuous(&mut self) -> bool {
+        match self {
+            ExactBook::Table { ladder, locate } => ladder.table_continuous(*locate),
+            ExactBook::Plain(book) => book.continuous(),
         }
     }
 }

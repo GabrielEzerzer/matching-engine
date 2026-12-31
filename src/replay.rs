@@ -48,10 +48,10 @@ pub struct Stats {
     pub exec_fallback_unknown: u64,
     pub exec_fallback_too_large: u64,
     pub exec_fallback_zero_shares: u64,
+    pub exec_fallback_halted_or_crossed: u64,
     pub c_price_differs: u64,
     pub rejections: [[u64; 4]; 6],
     pub unexpected_trade_messages: u64,
-    pub unexpected_trade_messages_while_trading: u64,
     pub unexpected_trade_messages_on_clean_trading_books: u64,
     pub unexpected_trades: u64,
     pub rejections_on_diverged_books: u64,
@@ -71,10 +71,10 @@ impl Default for Stats {
             exec_fallback_unknown: 0,
             exec_fallback_too_large: 0,
             exec_fallback_zero_shares: 0,
+            exec_fallback_halted_or_crossed: 0,
             c_price_differs: 0,
             rejections: [[0; 4]; 6],
             unexpected_trade_messages: 0,
-            unexpected_trade_messages_while_trading: 0,
             unexpected_trade_messages_on_clean_trading_books: 0,
             unexpected_trades: 0,
             rejections_on_diverged_books: 0,
@@ -89,6 +89,7 @@ impl Stats {
             + self.exec_fallback_unknown
             + self.exec_fallback_too_large
             + self.exec_fallback_zero_shares
+            + self.exec_fallback_halted_or_crossed
     }
 
     pub fn total_rejections(&self) -> u64 {
@@ -150,6 +151,8 @@ pub(crate) trait ReplayBook {
     fn front_order(&mut self, side: Side) -> Option<OrderId>;
     fn best_price(&mut self, side: Side) -> Option<Price>;
     fn apply(&mut self, command: Command, events: &mut Vec<Event>);
+    fn set_matching(&mut self, on: bool);
+    fn continuous(&mut self) -> bool;
 }
 
 impl ReplayBook for &mut OrderBook {
@@ -174,6 +177,15 @@ impl ReplayBook for &mut OrderBook {
     #[inline(always)]
     fn apply(&mut self, command: Command, events: &mut Vec<Event>) {
         OrderBook::apply(self, command, events);
+    }
+
+    fn set_matching(&mut self, on: bool) {
+        OrderBook::set_matching(self, on);
+    }
+
+    #[inline(always)]
+    fn continuous(&mut self) -> bool {
+        OrderBook::continuous(self)
     }
 }
 
@@ -377,6 +389,7 @@ impl Ledger {
             }
             Message::StockTradingAction { state, .. } => {
                 self.record_trading_action(locate, state);
+                book().set_matching(!matches!(state, b'H' | b'P' | b'Q'));
                 return Ok(None);
             }
             Message::SystemEvent { .. } => {
@@ -469,11 +482,8 @@ impl Ledger {
     fn record_unexpected_trade(&mut self, locate: Locate, trades: u64) {
         self.stats.unexpected_trade_messages += 1;
         self.stats.unexpected_trades += trades;
-        if !matches!(self.trading_state(locate), Some(b'H' | b'P' | b'Q')) {
-            self.stats.unexpected_trade_messages_while_trading += 1;
-            if !self.diverged(locate) {
-                self.stats.unexpected_trade_messages_on_clean_trading_books += 1;
-            }
+        if !self.diverged(locate) {
+            self.stats.unexpected_trade_messages_on_clean_trading_books += 1;
         }
         *slot(&mut self.diverged, locate) = true;
     }
@@ -511,6 +521,10 @@ impl Ledger {
             } else {
                 self.stats.exec_fallback_not_best_price += 1;
             }
+            return (fallback, CommandKind::ExecutionFallback);
+        }
+        if !book.continuous() {
+            self.stats.exec_fallback_halted_or_crossed += 1;
             return (fallback, CommandKind::ExecutionFallback);
         }
         let taker = self.next_taker;

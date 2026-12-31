@@ -738,6 +738,10 @@ fn summary(
         "executions_fallback_zero_shares",
         s.exec_fallback_zero_shares.to_string(),
     );
+    put(
+        "executions_fallback_halted_or_crossed",
+        s.exec_fallback_halted_or_crossed.to_string(),
+    );
     let pct = if executions == 0 {
         0.0
     } else {
@@ -772,10 +776,6 @@ fn summary(
     put(
         "unexpected_trade_messages",
         s.unexpected_trade_messages.to_string(),
-    );
-    put(
-        "unexpected_trade_messages_while_trading",
-        s.unexpected_trade_messages_while_trading.to_string(),
     );
     put(
         "unexpected_trade_messages_on_clean_trading_books",
@@ -867,6 +867,8 @@ impl Diagnostics {
                 "unknown"
             } else if after.exec_fallback_zero_shares > b.exec_fallback_zero_shares {
                 "zero_shares"
+            } else if after.exec_fallback_halted_or_crossed > b.exec_fallback_halted_or_crossed {
+                "halted_or_crossed"
             } else {
                 "too_large"
             };

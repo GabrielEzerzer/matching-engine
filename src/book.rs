@@ -16,6 +16,8 @@ pub struct OrderBook {
     asks: BookSide,
     orders: OrderMap,
     nodes: Nodes,
+    halted: bool,
+    may_cross: bool,
 }
 
 impl Default for OrderBook {
@@ -31,7 +33,36 @@ impl OrderBook {
             asks: BookSide::new(Side::Sell),
             orders: OrderMap::default(),
             nodes: Nodes::default(),
+            halted: false,
+            may_cross: false,
         }
+    }
+
+    pub fn set_matching(&mut self, on: bool) {
+        self.halted = !on;
+        self.may_cross = !on || self.crossed();
+    }
+
+    pub fn matching(&self) -> bool {
+        !self.halted
+    }
+
+    #[inline(always)]
+    pub(crate) fn continuous(&mut self) -> bool {
+        if self.may_cross {
+            self.recheck_cross();
+        }
+        !self.may_cross
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn recheck_cross(&mut self) {
+        self.may_cross = self.halted || self.crossed();
+    }
+
+    fn crossed(&self) -> bool {
+        matches!((self.best_bid(), self.best_ask()), (Some(bid), Some(ask)) if bid >= ask)
     }
 
     pub fn apply(&mut self, cmd: Command, out: &mut Vec<Event>) {
@@ -202,6 +233,7 @@ impl OrderBook {
     pub fn check_invariants(&self) -> Result<(), String> {
         if let (Some(bid), Some(ask)) = (self.best_bid(), self.best_ask())
             && bid >= ask
+            && !self.may_cross
         {
             return Err(format!("book is crossed: best bid {bid} >= best ask {ask}"));
         }
@@ -326,6 +358,9 @@ impl OrderBook {
         mut qty: Qty,
         out: &mut Vec<Event>,
     ) -> Qty {
+        if self.halted {
+            return qty;
+        }
         let (opposite, orders, nodes) = match side {
             Side::Buy => (&mut self.asks, &mut self.orders, &mut self.nodes),
             Side::Sell => (&mut self.bids, &mut self.orders, &mut self.nodes),

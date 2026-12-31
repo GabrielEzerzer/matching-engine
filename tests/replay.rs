@@ -333,27 +333,128 @@ fn execution_of_zero_shares_on_the_front_order_falls_back_to_reduce() {
     assert_eq!(r.stats().exec_aggressor, 1);
 }
 
+fn delete(reference: u64) -> Message {
+    Message::OrderDelete {
+        header: h(L),
+        reference,
+    }
+}
+
 #[test]
-fn crossing_adds_are_counted_by_trading_state_and_mark_the_book_diverged() {
+fn crossing_orders_rest_while_the_security_is_not_trading() {
+    for state in *b"HPQ" {
+        let mut r = Replay::new();
+        run(&mut r, trading_action(state));
+        assert_eq!(r.trading_state(L), Some(state));
+        run(&mut r, add(1, false, 50, 1000));
+        let (_, events) = run(&mut r, add(2, true, 20, 1001));
+        assert_eq!(events, [Event::Accepted { id: 2 }]);
+        let replace = Message::OrderReplace {
+            header: h(L),
+            original_reference: 1,
+            new_reference: 3,
+            shares: 30,
+            price: 999,
+        };
+        let (_, events) = run(&mut r, replace);
+        assert_eq!(
+            events,
+            [Event::Replaced {
+                old_id: 1,
+                new_id: 3
+            }]
+        );
+        let book = r.book(L).unwrap();
+        assert!(!book.matching());
+        assert_eq!((book.best_bid(), book.best_ask()), (Some(1001), Some(999)));
+        book.check_invariants().unwrap();
+        let (_, events) = run(&mut r, delete(2));
+        assert_eq!(
+            events,
+            [Event::Cancelled {
+                id: 2,
+                remaining: 20
+            }]
+        );
+        let s = r.stats();
+        assert_eq!(s.trades, 0);
+        assert_eq!(s.unexpected_trade_messages, 0);
+        assert_eq!(s.total_rejections(), 0);
+        assert!(!r.diverged(L));
+    }
+}
+
+#[test]
+fn a_book_resumes_crossed_and_its_cross_executions_reduce_the_named_orders() {
     let mut r = Replay::new();
     run(&mut r, trading_action(b'H'));
-    assert_eq!(r.trading_state(L), Some(b'H'));
+    run(&mut r, add(1, false, 50, 1000));
+    run(&mut r, add(2, true, 30, 1001));
+    run(&mut r, trading_action(b'T'));
+    let book = r.book(L).unwrap();
+    assert!(book.matching());
+    book.check_invariants().unwrap();
+
+    let (cmd, events) = run(&mut r, exec_at(2, 30, 1000));
+    assert_eq!(cmd, Some(Command::Reduce { id: 2, by: 30 }));
+    assert_eq!(
+        events,
+        [Event::Reduced {
+            id: 2,
+            by: 30,
+            remaining: 0
+        }]
+    );
+    assert_eq!(r.stats().exec_fallback_halted_or_crossed, 1);
+
+    let (cmd, _) = run(&mut r, exec_at(1, 30, 1000));
+    assert!(matches!(cmd, Some(Command::Limit { id, .. }) if id == TAKER_ID_BASE));
+    let s = r.stats();
+    assert_eq!(s.exec_aggressor, 1);
+    assert_eq!(s.exec_fallback(), 1);
+    assert_eq!(s.unexpected_trade_messages, 0);
+}
+
+#[test]
+fn an_add_on_a_book_that_resumed_crossed_trades() {
+    let mut r = Replay::new();
+    run(&mut r, trading_action(b'H'));
+    run(&mut r, add(1, false, 50, 1000));
+    run(&mut r, add(2, true, 30, 1001));
+    run(&mut r, trading_action(b'T'));
+    let (_, events) = run(&mut r, add(3, true, 10, 1000));
+    assert!(matches!(events[1], Event::Trade { maker_id: 1, .. }));
+    assert_eq!(r.stats().unexpected_trade_messages, 1);
+    assert!(r.diverged(L));
+}
+
+#[test]
+fn an_execution_while_halted_reduces_the_named_order() {
+    let mut r = Replay::new();
+    run(&mut r, add(1, false, 50, 1000));
+    run(&mut r, trading_action(b'H'));
+    let (cmd, _) = run(&mut r, exec(1, 10));
+    assert_eq!(cmd, Some(Command::Reduce { id: 1, by: 10 }));
+    assert_eq!(r.stats().exec_fallback_halted_or_crossed, 1);
+    run(&mut r, trading_action(b'T'));
+    let (cmd, _) = run(&mut r, exec(1, 10));
+    assert!(matches!(cmd, Some(Command::Limit { .. })));
+}
+
+#[test]
+fn crossing_adds_while_trading_are_counted_and_mark_the_book_diverged() {
+    let mut r = Replay::new();
+    run(&mut r, trading_action(b'T'));
     run(&mut r, add(1, false, 50, 1000));
     let (_, events) = run(&mut r, add(2, true, 20, 1001));
     assert!(matches!(events[1], Event::Trade { maker_id: 1, .. }));
     assert!(r.diverged(L));
     let s = r.stats();
     assert_eq!(s.unexpected_trade_messages, 1);
-    assert_eq!(s.unexpected_trade_messages_while_trading, 0);
+    assert_eq!(s.unexpected_trade_messages_on_clean_trading_books, 1);
     assert_eq!(s.unexpected_trades, 1);
 
-    run(
-        &mut r,
-        Message::OrderDelete {
-            header: h(L),
-            reference: 2,
-        },
-    );
+    run(&mut r, delete(2));
     let s = r.stats();
     assert_eq!(
         s.rejections_for(CommandKind::Delete, RejectReason::UnknownOrder),
@@ -361,52 +462,21 @@ fn crossing_adds_are_counted_by_trading_state_and_mark_the_book_diverged() {
     );
     assert_eq!(s.rejections_on_diverged_books, 1);
 
-    run(&mut r, trading_action(b'T'));
     run(&mut r, add(3, true, 10, 1000));
     let s = r.stats();
     assert_eq!(s.unexpected_trade_messages, 2);
-    assert_eq!(s.unexpected_trade_messages_while_trading, 1);
-    assert_eq!(s.unexpected_trade_messages_on_clean_trading_books, 0);
+    assert_eq!(s.unexpected_trade_messages_on_clean_trading_books, 1);
 }
 
 #[test]
-fn crossing_add_on_a_clean_trading_book_is_counted_separately() {
-    let mut r = Replay::new();
-    run(&mut r, trading_action(b'T'));
-    run(&mut r, add(1, false, 50, 1000));
-    run(&mut r, add(2, true, 50, 1000));
-    assert_eq!(
-        r.stats().unexpected_trade_messages_on_clean_trading_books,
-        1
-    );
-}
-
-#[test]
-fn crossing_add_before_any_trading_action_counts_as_trading() {
+fn crossing_add_before_any_trading_action_trades() {
     let mut r = Replay::new();
     assert_eq!(r.trading_state(L), None);
     run(&mut r, add(1, false, 50, 1000));
     run(&mut r, add(2, true, 50, 1000));
     let s = r.stats();
-    assert_eq!(s.unexpected_trade_messages_while_trading, 1);
+    assert_eq!(s.trades, 1);
     assert_eq!(s.unexpected_trade_messages_on_clean_trading_books, 1);
-}
-
-#[test]
-fn crossing_adds_while_paused_or_quoting_do_not_count_as_trading() {
-    for state in *b"PQ" {
-        let mut r = Replay::new();
-        run(&mut r, trading_action(state));
-        run(&mut r, add(1, false, 50, 1000));
-        run(&mut r, add(2, true, 50, 1000));
-        let s = r.stats();
-        assert_eq!(s.unexpected_trade_messages, 1);
-        assert_eq!(
-            s.unexpected_trade_messages_while_trading, 0,
-            "{}",
-            state as char
-        );
-    }
 }
 
 #[test]

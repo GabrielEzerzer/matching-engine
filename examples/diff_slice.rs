@@ -168,6 +168,12 @@ fn run(args: &Args) -> Result<(), Failure> {
             let applied = replay
                 .apply(&msg)
                 .map_err(|e| Failure::Other(e.to_string()))?;
+            if let Message::StockTradingAction { state, .. } = msg
+                && let Some(pair) = pairs.get_mut(&locate)
+            {
+                pair.reference
+                    .set_matching(!matches!(state, b'H' | b'P' | b'Q'));
+            }
             let Some(cmd) = applied.command else {
                 continue;
             };
