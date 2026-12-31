@@ -1,6 +1,5 @@
 //! Property tests: random command streams go to both the real book and the slow reference book, which must
 //! emit the same events and hold the same orders after every command, with the book's invariants holding.
-//! Matching is turned off and on at random, so the books also cross while halted and resume crossed.
 //! Set PROPTEST_CASES to run more than DEFAULT_CASES.
 
 #[path = "../harness/commands.rs"]

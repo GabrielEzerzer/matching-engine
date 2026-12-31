@@ -1,7 +1,6 @@
 //! Replays an ITCH 5.0 file through one book per instrument and prints the summary counts and the golden replay hash.
 //! It optionally records them or checks them against a recorded file, exiting with status 1 on any difference.
 //! `--engine burst` replays through `Burst`; `--compare` checks every event of `Burst` against `Replay`.
-//! `--book-hashes FILE` also writes one hash per book, over its events and its final state.
 
 #[path = "../harness/golden.rs"]
 mod golden;
