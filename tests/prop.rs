@@ -51,12 +51,20 @@ proptest! {
     #![proptest_config(config())]
 
     #[test]
-    fn book_matches_reference(cmds in commands()) {
+    fn book_matches_reference(
+        cmds in commands(),
+        switches in prop::collection::vec(prop::option::weighted(0.05, any::<bool>()), 200),
+    ) {
         let mut book = OrderBook::new();
         let mut reference = ReferenceBook::new();
         let mut got = Vec::new();
         let mut want = Vec::new();
-        for (i, cmd) in cmds.iter().enumerate() {
+        for (i, (cmd, switch)) in cmds.iter().zip(&switches).enumerate() {
+            if let Some(on) = *switch {
+                book.set_matching(on);
+                reference.set_matching(on);
+                prop_assert_eq!(book.matching(), on);
+            }
             got.clear();
             want.clear();
             book.apply(*cmd, &mut got);

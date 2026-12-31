@@ -1,5 +1,6 @@
 //! A deterministic deep-book differential test against the slow reference book: hundreds of levels per side,
-//! long queues, cancels, reduces, replaces, sweeps, drains and repopulation, compared after every command.
+//! long queues, cancels, reduces, replaces, sweeps, drains and repopulation, a halt that leaves the book crossed,
+//! compared after every command.
 
 #[path = "../harness/reference.rs"]
 mod reference;
@@ -114,6 +115,11 @@ impl Harness {
         self.max_orders = self.max_orders.max(orders);
         self.max_queue = self.max_queue.max(queue);
         self.snapshot = snapshot;
+    }
+
+    fn set_matching(&mut self, on: bool) {
+        self.book.set_matching(on);
+        self.reference.set_matching(on);
     }
 
     fn limit(&mut self, side: Side, price: Price, qty: Qty) {
@@ -286,7 +292,14 @@ fn deep_book_matches_reference_through_build_churn_sweep_drain_and_repopulate() 
     drain(&mut h, &mut rng);
 
     populate(&mut h, &mut rng, BID_LO + LEVELS / 3, ASK_LO + LEVELS / 3);
-    churn(&mut h, &mut rng, 1_500);
+    h.set_matching(false);
+    churn(&mut h, &mut rng, 800);
+    let crossed = matches!(
+        (h.book.best_bid(), h.book.best_ask()),
+        (Some(bid), Some(ask)) if bid >= ask
+    );
+    h.set_matching(true);
+    churn(&mut h, &mut rng, 700);
     drain(&mut h, &mut rng);
     populate(&mut h, &mut rng, BID_LO, ASK_LO);
     sweep(&mut h, Side::Sell);
@@ -304,4 +317,5 @@ fn deep_book_matches_reference_through_build_churn_sweep_drain_and_repopulate() 
     assert!(h.max_queue >= 250, "queue {}", h.max_queue);
     assert!(h.max_orders >= 1_500, "orders {}", h.max_orders);
     assert!(h.trades >= 1_000, "trades {}", h.trades);
+    assert!(crossed, "the halt left the book uncrossed");
 }

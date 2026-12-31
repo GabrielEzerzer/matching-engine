@@ -19,7 +19,7 @@ Both engines give exactly the same events. `Burst` needs messages waiting to rea
 ## How it's checked
 
 - **Against a slow reference book.** Random command streams, a deep-book test and 5,000,000 commands of six busy symbols from the real day must give identical events and book snapshots in both books.
-- **Against Nasdaq.** When an execution names the order at the front of the book, it's replayed as the incoming order it really was, and the book has to trade against exactly that order. 98.4% of the day's executions replay this way.
+- **Against Nasdaq.** When an execution names the order at the front of the book while the security is trading, it's replayed as the incoming order it really was, and the book has to trade against exactly that order. 98.4% of the day's executions replay this way.
 - **A golden hash of the day.** SHA-256 over every event and periodic snapshots of every book. Both engines give the same hash, on this day and on a second one.
 - **Hostile streams.** Generated messages aimed at the fast engine's shortcuts, cut at every kind of boundary, must give the same events, errors and books in both engines and the reference book.
 
@@ -44,7 +44,7 @@ The replay and benchmark run on Linux. [docs/replay.md](docs/replay.md) covers t
 ## Limits
 
 - One instrument per book, and no self-trade prevention: orders carry no owner.
-- While a security is halted, Nasdaq holds crossing orders for the reopening cross, but this book always matches. On the sample day 15 books diverge from Nasdaq's for that reason.
+- After a halt the replay does not run the reopening cross: orders rest while a security is not trading, and Nasdaq's own executions of the cross then clear the book.
 - The benchmark host is a shared cloud VM.
 
 ## License

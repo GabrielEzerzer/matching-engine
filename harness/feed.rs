@@ -117,6 +117,7 @@ pub fn giant_sweep(seed: u64, makers: usize) -> Feed {
     let base = g.books[b].base;
     let tick = g.books[b].tick;
     g.admin();
+    g.trading_action(b, b'T');
     let levels = 300;
     for i in 0..makers {
         let id = g.fresh_id();
@@ -926,12 +927,7 @@ impl Generator {
             }
             1 | 2 => {
                 let state = self.rng.pick(b"HPQTTTX");
-                let mut m = self.header(b'H', locate);
-                m.extend_from_slice(&symbol);
-                m.push(state);
-                m.push(b' ');
-                m.extend_from_slice(b"IPO1");
-                self.emit(m);
+                self.trading_action(b, state);
             }
             3 => {
                 let event = self.rng.pick(b"OSQMEC");
@@ -945,6 +941,16 @@ impl Generator {
                 }
             }
         }
+    }
+
+    fn trading_action(&mut self, b: usize, state: u8) {
+        let Book { locate, symbol, .. } = self.books[b];
+        let mut m = self.header(b'H', locate);
+        m.extend_from_slice(&symbol);
+        m.push(state);
+        m.push(b' ');
+        m.extend_from_slice(b"IPO1");
+        self.emit(m);
     }
 
     fn ignored_run(&mut self) {

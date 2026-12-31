@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use matching_engine::burst::{Burst, Cause, Record};
 use matching_engine::itch::{ItchError, Locate, Message, decode, split_frame};
 use matching_engine::replay::{Replay, ReplayError, Stats, TAKER_ID_BASE};
-use matching_engine::{Command, Event, OrderId, Price, RejectReason, Side, Snapshot};
+use matching_engine::{Command, Event, OrderBook, OrderId, Price, RejectReason, Side, Snapshot};
 use proptest::prelude::*;
 use proptest::test_runner::Config;
 use reference::ReferenceBook;
@@ -112,13 +112,26 @@ fn slices(bytes: &[u8], frames: &[Frame], cuts: Cuts) -> Vec<usize> {
 
 struct ItchReference {
     books: BTreeMap<Locate, ReferenceBook>,
+    halted: BTreeSet<Locate>,
     next_taker: OrderId,
+}
+
+fn book_crossed(book: &OrderBook) -> bool {
+    matches!((book.best_bid(), book.best_ask()), (Some(bid), Some(ask)) if bid >= ask)
+}
+
+fn crossed(snapshot: &Snapshot) -> bool {
+    matches!(
+        (snapshot.bids.first(), snapshot.asks.first()),
+        (Some(bid), Some(ask)) if bid.price >= ask.price
+    )
 }
 
 impl ItchReference {
     fn new() -> Self {
         Self {
             books: BTreeMap::new(),
+            halted: BTreeSet::new(),
             next_taker: TAKER_ID_BASE,
         }
     }
@@ -169,6 +182,7 @@ impl ItchReference {
                     by: executed_shares,
                 };
                 let snapshot = self.books.entry(locate).or_default().snapshot();
+                let continuous = !self.halted.contains(&locate) && !crossed(&snapshot);
                 let found = [(Side::Buy, &snapshot.bids), (Side::Sell, &snapshot.asks)]
                     .into_iter()
                     .find_map(|(side, levels)| {
@@ -181,7 +195,7 @@ impl ItchReference {
                     });
                 match found {
                     Some((side, price, qty, true))
-                        if executed_shares > 0 && executed_shares <= qty =>
+                        if executed_shares > 0 && executed_shares <= qty && continuous =>
                     {
                         let id = self.next_taker;
                         self.next_taker += 1;
@@ -211,6 +225,15 @@ impl ItchReference {
         };
         if in_taker_space {
             return Err("reference in the taker range".into());
+        }
+        if let Message::StockTradingAction { state, .. } = *msg {
+            let on = !matches!(state, b'H' | b'P' | b'Q');
+            self.books.entry(locate).or_default().set_matching(on);
+            if on {
+                self.halted.remove(&locate);
+            } else {
+                self.halted.insert(locate);
+            }
         }
         if let Some(cmd) = self.command(msg) {
             let mut events = Vec::new();
@@ -307,9 +330,9 @@ fn stats_diff(a: &Stats, b: &Stats) -> Option<String> {
             b.unexpected_trade_messages,
         ),
         (
-            "unexpected_trade_messages_while_trading",
-            a.unexpected_trade_messages_while_trading,
-            b.unexpected_trade_messages_while_trading,
+            "exec_fallback_halted_or_crossed",
+            a.exec_fallback_halted_or_crossed,
+            b.exec_fallback_halted_or_crossed,
         ),
         (
             "unexpected_trade_messages_on_clean_trading_books",
@@ -807,14 +830,19 @@ proptest! {
     fn apply_matches_the_reference(
         cmds in commands::commands(),
         books in prop::collection::vec(0..APPLY_LOCATES.len(), 200),
+        switches in prop::collection::vec(prop::option::weighted(0.05, any::<bool>()), 200),
     ) {
         let mut burst = Burst::new();
         let mut references: HashMap<Locate, ReferenceBook> =
             APPLY_LOCATES.iter().map(|&l| (l, ReferenceBook::new())).collect();
         let mut got = Vec::new();
         let mut want = Vec::new();
-        for (i, (&cmd, &l)) in cmds.iter().zip(&books).enumerate() {
+        for (i, ((&cmd, &l), &switch)) in cmds.iter().zip(&books).zip(&switches).enumerate() {
             let locate = APPLY_LOCATES[l];
+            if let Some(on) = switch {
+                burst.set_matching(locate, on);
+                references.entry(locate).or_default().set_matching(on);
+            }
             got.clear();
             want.clear();
             burst.apply(locate, cmd, &mut got);
@@ -900,6 +928,9 @@ const CASES: &[&str] = &[
     "execution too large",
     "C execution at a different price",
     "H message",
+    "add or replace rests across the book while halted",
+    "trading resumes on a crossed book",
+    "execution on a halted or crossed book",
     "R message",
     "S message",
     "every ignored message type",
@@ -989,6 +1020,7 @@ fn observe(bytes: &[u8], reached: &mut Reached) {
             })
         });
         let stats_before = replay.stats().clone();
+        let crossed_before = book.is_some_and(book_crossed);
         let is_book = matches!(
             msg,
             Message::AddOrder { .. }
@@ -1001,7 +1033,12 @@ fn observe(bytes: &[u8], reached: &mut Reached) {
             Message::Other { kind, .. } => {
                 ignored_seen.insert(kind);
             }
-            Message::StockTradingAction { .. } => reached.hit("H message"),
+            Message::StockTradingAction { state, .. } => {
+                reached.hit("H message");
+                if state == b'T' && book.is_some_and(book_crossed) {
+                    reached.hit("trading resumes on a crossed book");
+                }
+            }
             Message::StockDirectory { .. } => reached.hit("R message"),
             Message::SystemEvent { .. } => reached.hit("S message"),
             _ => {}
@@ -1171,11 +1208,21 @@ fn observe(bytes: &[u8], reached: &mut Reached) {
                     |s: &Stats| s.c_price_differs,
                     "C execution at a different price",
                 ),
+                (
+                    |s: &Stats| s.exec_fallback_halted_or_crossed,
+                    "execution on a halted or crossed book",
+                ),
             ] {
                 if d(f) {
                     reached.hit(case);
                 }
             }
+        }
+        if matches!(msg, Message::AddOrder { .. } | Message::OrderReplace { .. })
+            && !crossed_before
+            && book.is_some_and(|b| !b.matching() && book_crossed(b))
+        {
+            reached.hit("add or replace rests across the book while halted");
         }
         if let Message::OrderReplace { shares: 0, .. } = msg
             && matches!(

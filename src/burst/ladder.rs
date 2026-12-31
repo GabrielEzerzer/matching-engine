@@ -44,6 +44,8 @@ pub(super) struct Book {
     fine: [bool; 2],
     far_unsorted: [bool; 2],
     pub(super) plain: bool,
+    pub(super) halted: bool,
+    pub(super) may_cross: bool,
 }
 
 impl Book {
@@ -53,6 +55,8 @@ impl Book {
         fine: [false; 2],
         far_unsorted: [false; 2],
         plain: true,
+        halted: false,
+        may_cross: false,
     };
 }
 
